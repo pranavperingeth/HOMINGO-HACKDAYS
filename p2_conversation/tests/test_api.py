@@ -150,10 +150,67 @@ class TestConversationFlow(unittest.TestCase):
         reply = handle_payload(self._payload())
 
         self.assertEqual(reply["session_updates"]["stage"], "selecting_scheme")
+        self.assertIn("reply English or Malayalam", reply["text"])
         self.assertEqual(
             [button["id"] for button in reply["buttons"]],
             ["SCH-MERIT", "SCH-GIRL", "SCH-PENSION"],
         )
+
+    def test_language_switch_preserves_eligibility_progress(self):
+        payload = self._payload(
+            stage="eligibility_check",
+            scheme_id="SCH-MERIT",
+            details={"name": "Anjali Menon"},
+            text="Language",
+        )
+        menu = handle_payload(payload)
+
+        self.assertEqual(menu["session_updates"], {"stage": "eligibility_check"})
+        malayalam = next(button for button in menu["buttons"] if button["id"].startswith("LANGUAGE:ml:"))
+        payload["message"] = {"type": "interactive", "text": "", "button_id": malayalam["id"]}
+        changed = handle_payload(payload)
+
+        self.assertEqual(changed["session_updates"], {"language": "ml", "stage": "eligibility_check"})
+        self.assertIn("date of birth", changed["text"])
+        self.assertNotIn("applicant_details", changed["session_updates"])
+
+        payload["session"]["language"] = changed["session_updates"]["language"]
+        payload["message"] = {"type": "text", "text": "03/08/2005"}
+        next_turn = handle_payload(payload)
+        self.assertEqual(next_turn["session_updates"]["applicant_details"], {
+            "name": "Anjali Menon",
+            "dob": "2005-08-03",
+        })
+
+    def test_language_switch_preserves_pending_scheme_change(self):
+        session = {
+            "stage": "confirming_scheme_change",
+            "scheme_id": "SCH-PENSION",
+            "applicant_details": {"name": "Gopalan Nair"},
+            "last_buttons": [
+                {"id": "SCHEME_CHANGE:SWITCH:SCH-MERIT:eligibility_ready", "title": "Yes, switch"},
+                {"id": "SCHEME_CHANGE:KEEP:SCH-PENSION:eligibility_ready", "title": "No, stay"},
+            ],
+        }
+        payload = {
+            "phone": "+919876543210",
+            "message": {"type": "text", "text": "Language"},
+            "session": session,
+        }
+        menu = handle_payload(payload)
+        malayalam = next(button for button in menu["buttons"] if button["id"].startswith("LANGUAGE:ml:"))
+        payload["message"] = {"type": "interactive", "text": "", "button_id": malayalam["id"]}
+        changed = handle_payload(payload)
+
+        self.assertEqual(changed["session_updates"], {"language": "ml", "stage": "confirming_scheme_change"})
+        self.assertEqual(
+            [button["id"] for button in changed["buttons"]],
+            [
+                "SCHEME_CHANGE:SWITCH:SCH-MERIT:eligibility_ready",
+                "SCHEME_CHANGE:KEEP:SCH-PENSION:eligibility_ready",
+            ],
+        )
+        self.assertIn("applicant details", changed["text"])
 
     def test_selects_scheme_from_typed_code_and_normalizes_answers(self):
         reply = handle_payload(self._payload(text="SCH-PENSION"))

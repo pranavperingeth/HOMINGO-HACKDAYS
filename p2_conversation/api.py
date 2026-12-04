@@ -146,6 +146,46 @@ def _parse_scheme_switch_button(button_id: Any) -> tuple[str, str, str] | None:
     return None
 
 
+def _language_menu_button_id(
+    language: str,
+    stage: str,
+    session: dict[str, Any],
+) -> str:
+    parts = ["LANGUAGE", language, stage]
+    if stage == "confirming_scheme_change":
+        switch_choice = _last_scheme_switch_choice(session, "SWITCH")
+        keep_choice = _last_scheme_switch_choice(session, "KEEP")
+        if switch_choice and keep_choice and switch_choice[2] == keep_choice[2]:
+            parts.extend((switch_choice[1], switch_choice[2]))
+    return ":".join(parts)
+
+
+def _language_selection(message: dict[str, Any]) -> tuple[str, str | None, str | None] | None:
+    button_id = message.get("button_id")
+    if button_id in ("CHANGE_LANGUAGE",):
+        return "menu", None, None
+    if button_id in ("LANG_EN", "LANG_ML"):
+        return "select", "en" if button_id == "LANG_EN" else "ml", None
+    if isinstance(button_id, str) and button_id.startswith("LANGUAGE:"):
+        parts = button_id.split(":")
+        if len(parts) in (3, 5) and parts[1] in ("en", "ml"):
+            metadata = ":".join(parts[3:]) if len(parts) == 5 else None
+            return "select", parts[1], metadata
+
+    text = _normalized_phrase(str(message.get("text") or ""))
+    if text in ("language", "change language", "switch language"):
+        return "menu", None, None
+    for prefix in ("switch to ", "change to ", "use "):
+        if text.startswith(prefix):
+            text = text[len(prefix):]
+            break
+    if text in ("english", "en"):
+        return "select", "en", None
+    if text in ("malayalam", "ml", "മലയാളം"):
+        return "select", "ml", None
+    return None
+
+
 def _scheme_switch_buttons(
     target_scheme: str,
     current_scheme: str,
@@ -629,7 +669,118 @@ def _apply_scheme_change(
     }
 
 
-def handle_payload(payload: dict[str, Any], p4_tools: P4Tools | None = None) -> dict[str, Any]:
+def _render_language_changed(
+    payload: dict[str, Any],
+    selected_lang: str,
+    selector_metadata: str | None,
+) -> dict[str, Any]:
+    session = payload["session"]
+    stage = session.get("stage", "idle")
+    scheme_id = session.get("scheme_id")
+    details = dict(session.get("applicant_details") or {})
+    response_text = render_message(
+        "LANGUAGE_CHANGED",
+        selected_lang,
+        language="English" if selected_lang == "en" else "Malayalam",
+    )
+    buttons: list[dict[str, str]] = []
+    if stage in ("idle", "selecting_scheme") and not scheme_id:
+        response_text += "\n" + render_message("WELCOME", selected_lang)
+        buttons = render_buttons(selected_lang)
+    elif stage == "eligibility_check" and scheme_id:
+        pending = next(
+            ((field, prompt) for field, prompt in _questions_for(scheme_id, selected_lang) if field not in details),
+            None,
+        )
+        if pending:
+            response_text += "\n" + pending[1]
+        else:
+            response_text += "\n" + render_message("DETAILS_COLLECTED", selected_lang)
+            buttons = [
+                render_button("CHECK_ELIGIBILITY", "CHECK_ELIGIBILITY", selected_lang),
+                render_button("CONTINUE_DOCS", "CHECK_DOCUMENTS", selected_lang),
+            ]
+    elif stage == "eligibility_ready" and scheme_id:
+        response_text += "\n" + render_message("ELIGIBILITY_READY", selected_lang)
+        buttons = [
+            render_button("CHECK_ELIGIBILITY", "CHECK_ELIGIBILITY", selected_lang),
+            render_button("CONTINUE_DOCS", "CHECK_DOCUMENTS", selected_lang),
+        ]
+    elif stage in ("collecting_documents", "eligible_collecting_documents") and scheme_id:
+        expected_type = session.get("pending_doc_type")
+        if expected_type:
+            response_text += "\n" + _document_prompt(_load_p3_api(), scheme_id, expected_type, selected_lang)
+        else:
+            p3 = _load_p3_api()
+            check = p3.check_scheme_documents(
+                scheme_id,
+                session.get("doc_context") or {"verified": {}},
+                lang=selected_lang,
+            )
+            response_text += "\n" + check["citizen_message"]
+    elif stage in ("awaiting_confirmation", "eligible_awaiting_confirmation") and scheme_id:
+        pending = session.get("pending_validation_result")
+        if not pending or not pending.get("citizen_message"):
+            raise ValueError("Awaiting document confirmation without a complete P3 result")
+        response_text += "\n" + pending["citizen_message"]
+        buttons = [
+            render_button("CONFIRM_YES", "YES", selected_lang),
+            render_button("CONFIRM_NO", "NO_RETAKE", selected_lang),
+        ]
+    elif stage == "confirming_scheme_change" and scheme_id:
+        switch_choice = _last_scheme_switch_choice(session, "SWITCH")
+        if selector_metadata:
+            target_scheme, previous_stage = selector_metadata.split(":", 1)
+            if not switch_choice or switch_choice[1:] != (target_scheme, previous_stage):
+                raise ValueError("Language selector does not match the pending scheme-change choice")
+        elif switch_choice:
+            target_scheme, previous_stage = switch_choice[1], switch_choice[2]
+        else:
+            raise ValueError("Scheme-change confirmation is missing its pending choice")
+        if target_scheme not in SCHEME_NAMES or previous_stage not in SCHEME_CHANGE_STAGES:
+            raise ValueError("Language selector contains invalid scheme-change state")
+        confirmation = _scheme_switch_confirmation(target_scheme, scheme_id, previous_stage, selected_lang)
+        response_text += "\n" + confirmation["text"]
+        buttons = confirmation["buttons"]
+    elif stage == "eligible_documents_verified" and scheme_id:
+        response_text += "\n" + render_message("ELIGIBILITY_AND_DOCS_READY", selected_lang)
+        buttons = [render_button("SUBMIT_APPLICATION", "SUBMIT", selected_lang)]
+    elif stage == "submitted" and scheme_id:
+        application_id = session.get("application_id")
+        if not application_id:
+            raise ValueError("Submitted session is missing application_id")
+        response_text += "\n" + render_message("SUBMITTED", selected_lang, application_id=application_id)
+        buttons = [render_button("CHECK_STATUS", "STATUS", selected_lang)]
+    elif stage == "documents_verified" and scheme_id:
+        response_text += "\n" + render_message("DOCS_VERIFIED_NOT_SUBMITTED", selected_lang)
+    elif stage == "eligibility_review" and scheme_id:
+        review = _eligibility_review_response(
+            scheme_id,
+            session.get("doc_context") or {"verified": {}},
+            [],
+            selected_lang,
+        )
+        response_text += "\n" + review["text"]
+        buttons = review.get("buttons", [])
+    elif stage == "ineligible" and scheme_id:
+        response_text += "\n" + render_message(
+            "INELIGIBLE_REMINDER",
+            selected_lang,
+            scheme_name=SCHEME_NAMES[scheme_id],
+        )
+        buttons = render_buttons(selected_lang)
+    else:
+        response_text += "\n" + render_message("CHOOSE_SCHEME", selected_lang)
+        buttons = render_buttons(selected_lang)
+
+    return {
+        "text": response_text,
+        "buttons": buttons,
+        "session_updates": {"language": selected_lang, "stage": stage},
+    }
+
+
+def _handle_payload(payload: dict[str, Any], p4_tools: P4Tools | None = None) -> dict[str, Any]:
     """Run the scheme-selection and eligibility-details conversation."""
     p4_tools = p4_tools or p4_tool_module.P4_TOOLS
     message = payload["message"]
@@ -921,6 +1072,37 @@ def handle_payload(payload: dict[str, Any], p4_tools: P4Tools | None = None) -> 
         "buttons": render_buttons(lang),
         "session_updates": {"stage": "selecting_scheme"},
     }
+
+
+def handle_payload(payload: dict[str, Any], p4_tools: P4Tools | None = None) -> dict[str, Any]:
+    """Handle language commands before routing the citizen's current conversation step."""
+    message = payload["message"]
+    session = payload["session"]
+    selection = _language_selection(message)
+    if selection:
+        action, selected_lang, metadata = selection
+        stage = session.get("stage", "idle")
+        if action == "menu":
+            current_lang = session.get("language")
+            if current_lang not in ("en", "ml"):
+                current_lang = "en"
+            return {
+                "text": render_message("LANGUAGE_MENU", current_lang),
+                "buttons": [
+                    render_button(_language_menu_button_id("en", stage, session), "ENGLISH", current_lang),
+                    render_button(_language_menu_button_id("ml", stage, session), "MALAYALAM", current_lang),
+                ],
+                "session_updates": {"stage": stage},
+            }
+        response = _render_language_changed(payload, selected_lang, metadata)
+    else:
+        response = _handle_payload(payload, p4_tools)
+
+    stage = response.get("session_updates", {}).get("stage", session.get("stage", "idle"))
+    if stage in ("idle", "selecting_scheme") and not session.get("scheme_id"):
+        lang = response.get("session_updates", {}).get("language", session.get("language") or "en")
+        response["text"] += "\n" + render_message("LANGUAGE_SWITCH_PROMPT", lang)
+    return response
 
 
 def handle_message(session: CitizenSession, message: IncomingMessage) -> dict[str, Any]:

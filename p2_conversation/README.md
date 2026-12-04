@@ -8,6 +8,8 @@ The English flow greets the citizen, offers the three locked schemes, and asks f
 
 P2-authored citizen messages and button titles are centralized in `p2_conversation/messages.py`. Each entry is keyed by message or button ID and supports language-specific copy with English fallback. Malayalam translations can be added there later; messages produced by P3 remain owned by P3.
 
+Citizens can type `Language` at any point in the conversation, then choose English or Malayalam. The selected language is persisted in P1's existing session field without resetting conversation progress. P2's Malayalam copy currently falls back to English pending native-speaker review; P3-owned document messages need separate translation coordination.
+
 ## Phase 2 progress
 
 Wrong uploads continue from P3's expected-document result. Ambiguous replies during intake or document confirmation do not save an answer or advance the flow. If a citizen says a requested document is unavailable, P2 keeps collection pending and advises contacting the responsible department without inventing office contact details. A confirmed scheme change keeps applicant details and verified documents required by the new scheme, clears pending document state, and requires a fresh eligibility check. If P4 cannot determine eligibility, P2 shows P3's document checklist and recommends an official department review; this is never presented as approval or rejection.

@@ -53,6 +53,19 @@ MESSAGES = {
         "en": "You're already working on {scheme_name}. Your existing progress is unchanged.",
         "ml": None,
     },
+    "LANGUAGE_MENU": {"en": "Choose a language:", "ml": None},
+    "LANGUAGE_CHANGED": {
+        "en": "Language set to {language}. I'll use it for the rest of our conversation.",
+        "ml": None,
+    },
+    "LANGUAGE_SWITCH_PROMPT": {
+        "en": "To change language, reply English or Malayalam, or choose Language.",
+        "ml": None,
+    },
+    "INELIGIBLE_REMINDER": {
+        "en": "The official rules service said you are not eligible for {scheme_name}. Your existing details are unchanged.",
+        "ml": None,
+    },
     "DOCS_VERIFIED_SUBMIT": {
         "en": "Your documents are verified. Choose Submit application to send them to the department.",
         "ml": None,
@@ -142,6 +155,9 @@ BUTTON_LABELS = {
     "NO_RETAKE": {"en": "No, retake", "ml": None},
     "YES_SWITCH": {"en": "Yes, switch", "ml": None},
     "NO_STAY": {"en": "No, stay", "ml": None},
+    "LANGUAGE": {"en": "Language", "ml": None},
+    "ENGLISH": {"en": "English", "ml": None},
+    "MALAYALAM": {"en": "Malayalam", "ml": None},
 }
 
 SCHEME_BUTTONS = (
