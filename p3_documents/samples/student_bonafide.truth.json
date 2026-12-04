@@ -1,0 +1,26 @@
+{
+  "doc_type": "bonafide_certificate",
+  "legibility": "good",
+  "fields": {
+    "name": {
+      "value": "Anjali S Menon",
+      "confidence": 0.97
+    },
+    "institution": {
+      "value": "Sree Vidya College of Science, Ernakulam",
+      "confidence": 0.97
+    },
+    "course": {
+      "value": "B.Sc. Computer Science (Year 2)",
+      "confidence": 0.97
+    },
+    "academic_year": {
+      "value": "2026-27",
+      "confidence": 0.97
+    },
+    "issue_date": {
+      "value": "2026-10-20",
+      "confidence": 0.97
+    }
+  }
+}

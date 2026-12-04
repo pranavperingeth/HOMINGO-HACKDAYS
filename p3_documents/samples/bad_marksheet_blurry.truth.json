@@ -1,0 +1,34 @@
+{
+  "doc_type": "marksheet",
+  "legibility": "poor",
+  "fields": {
+    "name": {
+      "value": "Anjali S Menon",
+      "confidence": 0.85
+    },
+    "exam": {
+      "value": "Higher Secondary (Plus Two) Examination",
+      "confidence": 0.8
+    },
+    "exam_year": {
+      "value": 2025,
+      "confidence": 0.72
+    },
+    "percentage": {
+      "value": 91.5,
+      "confidence": 0.45
+    },
+    "dob": {
+      "value": "2007-04-12",
+      "confidence": 0.97
+    },
+    "register_number": {
+      "value": "HS25-304518",
+      "confidence": 0.97
+    },
+    "institution": {
+      "value": "Govt. Higher Secondary School, Kakkanad",
+      "confidence": 0.97
+    }
+  }
+}

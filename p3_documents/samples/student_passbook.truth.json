@@ -1,0 +1,26 @@
+{
+  "doc_type": "bank_passbook",
+  "legibility": "good",
+  "fields": {
+    "name": {
+      "value": "Anjali S Menon",
+      "confidence": 0.97
+    },
+    "bank_name": {
+      "value": "Malabar Co-operative Bank",
+      "confidence": 0.97
+    },
+    "ifsc": {
+      "value": "MCBL0001234",
+      "confidence": 0.97
+    },
+    "account_number_masked": {
+      "value": "XXXXXX7731",
+      "confidence": 0.97
+    },
+    "branch": {
+      "value": "Kakkanad Branch",
+      "confidence": 0.97
+    }
+  }
+}

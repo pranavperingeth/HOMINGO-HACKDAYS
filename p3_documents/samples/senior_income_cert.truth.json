@@ -1,0 +1,30 @@
+{
+  "doc_type": "income_certificate",
+  "legibility": "good",
+  "fields": {
+    "name": {
+      "value": "Gopalan Nair",
+      "confidence": 0.97
+    },
+    "annual_income": {
+      "value": 60000,
+      "confidence": 0.97
+    },
+    "issue_date": {
+      "value": "2026-06-10",
+      "confidence": 0.97
+    },
+    "certificate_number": {
+      "value": "IC/PKD/2026/001873",
+      "confidence": 0.97
+    },
+    "guardian_name": {
+      "value": "Krishnan Nair",
+      "confidence": 0.97
+    },
+    "issuing_authority": {
+      "value": "Village Officer, Vadakkanchery",
+      "confidence": 0.97
+    }
+  }
+}

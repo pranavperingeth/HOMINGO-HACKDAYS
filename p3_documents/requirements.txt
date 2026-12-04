@@ -1,0 +1,4 @@
+openai>=1.40   # used as the OpenRouter client
+pillow>=10.1
+numpy
+pytesseract   # optional OCR hint; also needs the tesseract binary (apt install tesseract-ocr)

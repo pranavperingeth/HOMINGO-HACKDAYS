@@ -1,0 +1,26 @@
+{
+  "doc_type": "bank_passbook",
+  "legibility": "good",
+  "fields": {
+    "name": {
+      "value": "Gopalan Nair",
+      "confidence": 0.97
+    },
+    "bank_name": {
+      "value": "Malabar Co-operative Bank",
+      "confidence": 0.97
+    },
+    "ifsc": {
+      "value": "MCBL0004567",
+      "confidence": 0.97
+    },
+    "account_number_masked": {
+      "value": "XXXXXX2290",
+      "confidence": 0.97
+    },
+    "branch": {
+      "value": "Vadakkanchery Branch",
+      "confidence": 0.97
+    }
+  }
+}

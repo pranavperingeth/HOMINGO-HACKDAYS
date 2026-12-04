@@ -1,0 +1,26 @@
+{
+  "doc_type": "bank_passbook",
+  "legibility": "unreadable",
+  "fields": {
+    "name": {
+      "value": null,
+      "confidence": 0.0
+    },
+    "bank_name": {
+      "value": null,
+      "confidence": 0.0
+    },
+    "ifsc": {
+      "value": null,
+      "confidence": 0.0
+    },
+    "account_number_masked": {
+      "value": null,
+      "confidence": 0.0
+    },
+    "branch": {
+      "value": null,
+      "confidence": 0.0
+    }
+  }
+}

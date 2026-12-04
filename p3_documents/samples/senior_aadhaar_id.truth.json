@@ -1,0 +1,26 @@
+{
+  "doc_type": "aadhaar_id",
+  "legibility": "good",
+  "fields": {
+    "name": {
+      "value": "Gopalan Nair",
+      "confidence": 0.97
+    },
+    "dob": {
+      "value": "1955-08-03",
+      "confidence": 0.97
+    },
+    "id_number_masked": {
+      "value": "XXXX XXXX 9152",
+      "confidence": 0.97
+    },
+    "gender": {
+      "value": "Male",
+      "confidence": 0.97
+    },
+    "address": {
+      "value": "Panchajanyam, Vadakkanchery, Palakkad, Kerala 678683",
+      "confidence": 0.97
+    }
+  }
+}
