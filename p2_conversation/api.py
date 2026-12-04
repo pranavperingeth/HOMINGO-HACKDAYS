@@ -114,7 +114,17 @@ def _scheme_change_target(message: dict[str, Any]) -> str | None:
     ):
         aliases[_normalized_phrase(BUTTON_LABELS[label_code]["en"])] = scheme_id
 
-    for prefix in ("i want to switch to ", "i want to change to ", "switch to ", "change to ", "i want "):
+    for prefix in (
+        "i want to switch to ",
+        "i want to change to ",
+        "can i switch to ",
+        "can i change to ",
+        "i want to apply for ",
+        "switch to ",
+        "change to ",
+        "apply for ",
+        "i want ",
+    ):
         if phrase.startswith(prefix):
             phrase = phrase[len(prefix):]
             break
