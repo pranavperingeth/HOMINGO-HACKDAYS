@@ -489,11 +489,53 @@ class TestConversationFlow(unittest.TestCase):
         )
         tools = FakeP4Tools(eligibility={"eligible": None, "reasons": ["Needs department review."]})
 
-        reply = handle_payload(payload, tools)
+        with patch.dict(os.environ, {"DOCS_EXTRACTOR": "mock"}):
+            reply = handle_payload(payload, tools)
 
         self.assertEqual(reply["session_updates"]["stage"], "eligibility_review")
         self.assertIn("could not determine eligibility", reply["text"])
+        self.assertIn("still need:", reply["text"])
+        self.assertIn("contact the department office", reply["text"])
+        self.assertIn("don't have verified office contact details", reply["text"])
+        self.assertIn("Needs department review.", reply["text"])
+        self.assertEqual([button["id"] for button in reply["buttons"]], ["CONTINUE_DOCS"])
         self.assertNotIn("eligible", reply["session_updates"])
+
+    def test_indeterminate_eligibility_can_continue_to_p3_document_collection(self):
+        payload = self._payload(
+            stage="eligibility_review",
+            scheme_id="SCH-PENSION",
+            button_id="CONTINUE_DOCS",
+        )
+
+        with patch.dict(os.environ, {"DOCS_EXTRACTOR": "mock"}):
+            reply = handle_payload(payload)
+
+        self.assertEqual(reply["session_updates"]["stage"], "collecting_documents")
+        self.assertEqual(reply["session_updates"]["pending_doc_type"], "aadhaar_id")
+
+    def test_indeterminate_eligibility_with_complete_documents_still_requires_department_review(self):
+        payload = self._payload(
+            stage="eligibility_ready",
+            scheme_id="SCH-PENSION",
+            button_id="CHECK_ELIGIBILITY",
+        )
+        payload["session"]["doc_context"] = {
+            "verified": {
+                "aadhaar_id": {},
+                "income_certificate": {},
+                "bank_passbook": {},
+            }
+        }
+        tools = FakeP4Tools(eligibility={"eligible": None, "reasons": []})
+
+        with patch.dict(os.environ, {"DOCS_EXTRACTOR": "mock"}):
+            reply = handle_payload(payload, tools)
+
+        self.assertEqual(reply["session_updates"]["stage"], "eligibility_review")
+        self.assertIn("you've sent everything needed", reply["text"].lower())
+        self.assertIn("not an approval or rejection", reply["text"])
+        self.assertNotIn("application_id", reply["session_updates"])
 
     def test_submission_requires_verified_documents_and_persists_p4_id(self):
         context = {
@@ -553,6 +595,27 @@ class TestConversationFlow(unittest.TestCase):
             reply = handle_payload(payload, tools)
 
         self.assertEqual(reply["session_updates"]["stage"], "ineligible")
+        self.assertEqual(tools.submitted, [])
+
+    def test_submit_recheck_indeterminate_routes_to_department_guidance(self):
+        payload = self._payload(
+            stage="eligible_documents_verified",
+            scheme_id="SCH-PENSION",
+            details={"name": "Gopalan Nair"},
+            button_id="SUBMIT_APPLICATION",
+        )
+        payload["session"]["doc_context"] = {
+            "verified": {"aadhaar_id": {}, "income_certificate": {}, "bank_passbook": {}}
+        }
+        tools = FakeP4Tools(eligibility={"eligible": None, "reasons": ["Manual review required."]})
+
+        with patch.dict(os.environ, {"DOCS_EXTRACTOR": "mock"}):
+            reply = handle_payload(payload, tools)
+
+        self.assertEqual(reply["session_updates"]["stage"], "eligibility_review")
+        self.assertIn("Manual review required.", reply["text"])
+        self.assertIn("department office", reply["text"])
+        self.assertNotIn("application_id", reply["session_updates"])
         self.assertEqual(tools.submitted, [])
 
     def test_status_uses_p4_result_and_application_id(self):

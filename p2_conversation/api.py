@@ -256,6 +256,33 @@ def _start_document_check(
     }
 
 
+def _eligibility_review_response(
+    scheme_id: str,
+    context: dict[str, Any],
+    reasons: list[str],
+    lang: str,
+) -> dict[str, Any]:
+    p3 = _load_p3_api()
+    checklist = p3.check_scheme_documents(scheme_id, context, lang=lang)
+    reason_text = "\n".join(f"- {reason}" for reason in reasons)
+    text = render_message("ELIGIBILITY_UNKNOWN", lang)
+    if reason_text:
+        text += f"\n{reason_text}"
+    text += (
+        f"\n{checklist['citizen_message']}\n"
+        + render_message(
+            "ELIGIBILITY_REVIEW_GUIDANCE",
+            lang,
+            scheme_name=SCHEME_NAMES[scheme_id],
+        )
+    )
+    return {
+        "text": text,
+        "buttons": [render_button("CONTINUE_DOCS", "CHECK_DOCUMENTS", lang)],
+        "session_updates": {"stage": "eligibility_review"},
+    }
+
+
 def _check_eligibility(
     p4_tools: P4Tools,
     scheme_id: str,
@@ -299,11 +326,7 @@ def _check_eligibility(
             + (f"\n{reason_text}" if reason_text else ""),
             "session_updates": {"stage": "ineligible"},
         }
-    return {
-        "text": render_message("ELIGIBILITY_UNKNOWN", lang)
-        + (f"\n{reason_text}" if reason_text else ""),
-        "session_updates": {"stage": "eligibility_review"},
-    }
+    return _eligibility_review_response(scheme_id, context, reasons, lang)
 
 
 def _run_eligibility_check(
@@ -359,11 +382,12 @@ def _submit_application(
                 + (f"\n{reasons}" if reasons else ""),
                 "session_updates": {"stage": "ineligible"},
             }
-        return {
-            "text": render_message("ELIGIBILITY_UNKNOWN", lang)
-            + (f"\n{reasons}" if reasons else ""),
-            "session_updates": {"stage": "eligibility_review"},
-        }
+        return _eligibility_review_response(
+            scheme_id,
+            context,
+            eligibility_result.get("reasons") or [],
+            lang,
+        )
 
     application = {
         "scheme_id": scheme_id,
@@ -748,6 +772,15 @@ def handle_payload(payload: dict[str, Any], p4_tools: P4Tools | None = None) -> 
             ],
             "session_updates": {"stage": "eligibility_ready"},
         }
+
+    if stage == "eligibility_review" and scheme_id:
+        context = session.get("doc_context") or {"verified": {}}
+        if message.get("button_id") == "CONTINUE_DOCS" or text.strip().casefold() in (
+            "documents",
+            "check documents",
+        ):
+            return _start_document_check(_load_p3_api(), scheme_id, context, lang)
+        return _eligibility_review_response(scheme_id, context, [], lang)
 
     if stage in ("collecting_documents", "eligible_collecting_documents") and scheme_id:
         p3 = _load_p3_api()

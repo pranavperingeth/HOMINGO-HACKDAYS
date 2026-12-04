@@ -80,6 +80,11 @@ MESSAGES = {
         "en": "The official rules service could not determine eligibility.",
         "ml": None,
     },
+    "ELIGIBILITY_REVIEW_GUIDANCE": {
+        "en": "This is not an approval or rejection. For an official review, contact the department office "
+        "responsible for {scheme_name}. I don't have verified office contact details.",
+        "ml": None,
+    },
     "SUBMISSION_UNAVAILABLE": {
         "en": "The department submission service is unavailable. Your application has not been submitted.",
         "ml": None,

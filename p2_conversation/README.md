@@ -10,7 +10,7 @@ P2-authored citizen messages and button titles are centralized in `p2_conversati
 
 ## Phase 2 progress
 
-Wrong uploads continue from P3's expected-document result. Ambiguous replies during intake or document confirmation do not save an answer or advance the flow. If a citizen says a requested document is unavailable, P2 keeps collection pending and advises contacting the responsible department without inventing office contact details. A confirmed scheme change keeps applicant details and verified documents required by the new scheme, clears pending document state, and requires a fresh eligibility check.
+Wrong uploads continue from P3's expected-document result. Ambiguous replies during intake or document confirmation do not save an answer or advance the flow. If a citizen says a requested document is unavailable, P2 keeps collection pending and advises contacting the responsible department without inventing office contact details. A confirmed scheme change keeps applicant details and verified documents required by the new scheme, clears pending document state, and requires a fresh eligibility check. If P4 cannot determine eligibility, P2 shows P3's document checklist and recommends an official department review; this is never presented as approval or rejection.
 
 For offline tests, `DOCS_EXTRACTOR=mock` only recognizes P3's sample images with matching `.truth.json` sidecars. Real WhatsApp uploads need P3's live extractor configured with `DOCS_EXTRACTOR=llm` and `OPENROUTER_API_KEY`.
 
