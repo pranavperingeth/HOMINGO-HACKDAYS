@@ -10,7 +10,7 @@ from flask import Flask, jsonify, request
 
 from p1_bot_core.config import REPO_ROOT, SCHEME_NAMES
 from p1_bot_core.models import CitizenSession, IncomingMessage
-from p2_conversation.messages import render_button, render_buttons, render_message
+from p2_conversation.messages import BUTTON_LABELS, render_button, render_buttons, render_message
 from p2_conversation import tools as p4_tool_module
 from p2_conversation.tools import P4Tools, ToolUnavailable
 
@@ -23,6 +23,20 @@ COMMON_QUESTIONS = [
     ("annual_income", "INCOME_QUESTION"),
 ]
 MARKS_QUESTION = ("marks_percentage", "MARKS_QUESTION")
+SCHEME_CHANGE_STAGES = frozenset(
+    {
+        "eligibility_check",
+        "eligibility_ready",
+        "collecting_documents",
+        "eligible_collecting_documents",
+        "awaiting_confirmation",
+        "eligible_awaiting_confirmation",
+        "eligible_documents_verified",
+        "documents_verified",
+        "ineligible",
+        "eligibility_review",
+    }
+)
 
 
 def _load_p3_api():
@@ -74,6 +88,72 @@ def _is_missing_document_reply(text: str) -> bool:
     return phrase in {"not available", "dont have it", "i dont have it"} or phrase.startswith(
         ("i dont have ", "i cannot provide ", "cant provide ")
     )
+
+
+def _scheme_change_target(message: dict[str, Any]) -> str | None:
+    button_id = message.get("button_id")
+    if button_id in SCHEME_NAMES:
+        return button_id
+
+    phrase = _normalized_phrase(str(message.get("text") or ""))
+    aliases = {
+        "merit": "SCH-MERIT",
+        "merit scholarship": "SCH-MERIT",
+        "girl child support": "SCH-GIRL",
+        "girl child higher education support": "SCH-GIRL",
+        "senior pension": "SCH-PENSION",
+        "pension": "SCH-PENSION",
+    }
+    aliases.update({_normalized_phrase(scheme_id): scheme_id for scheme_id in SCHEME_NAMES})
+    aliases.update({_normalized_phrase(name): scheme_id for scheme_id, name in SCHEME_NAMES.items()})
+
+    for scheme_id, label_code in (
+        ("SCH-MERIT", "MERIT"),
+        ("SCH-GIRL", "GIRL_SUPPORT"),
+        ("SCH-PENSION", "PENSION"),
+    ):
+        aliases[_normalized_phrase(BUTTON_LABELS[label_code]["en"])] = scheme_id
+
+    for prefix in ("i want to switch to ", "i want to change to ", "switch to ", "change to ", "i want "):
+        if phrase.startswith(prefix):
+            phrase = phrase[len(prefix):]
+            break
+    return aliases.get(phrase)
+
+
+def _parse_scheme_switch_button(button_id: Any) -> tuple[str, str, str] | None:
+    if not isinstance(button_id, str):
+        return None
+    parts = button_id.split(":")
+    if (
+        len(parts) == 4
+        and parts[0] == "SCHEME_CHANGE"
+        and parts[1] in ("SWITCH", "KEEP")
+        and parts[2] in SCHEME_NAMES
+        and parts[3] in SCHEME_CHANGE_STAGES
+    ):
+        return parts[1], parts[2], parts[3]
+    return None
+
+
+def _scheme_switch_buttons(
+    target_scheme: str,
+    current_scheme: str,
+    previous_stage: str,
+    lang: str,
+) -> list[dict[str, str]]:
+    return [
+        render_button(
+            f"SCHEME_CHANGE:SWITCH:{target_scheme}:{previous_stage}",
+            "YES_SWITCH",
+            lang,
+        ),
+        render_button(
+            f"SCHEME_CHANGE:KEEP:{current_scheme}:{previous_stage}",
+            "NO_STAY",
+            lang,
+        ),
+    ]
 
 
 def _questions_for(scheme_id: str, lang: str) -> list[tuple[str, str]]:
@@ -417,6 +497,104 @@ def _handle_document_result(
     raise ValueError(f"Unknown P3 document validation status: {result['status']!r}")
 
 
+def _last_scheme_switch_choice(
+    session: dict[str, Any],
+    action: str,
+) -> tuple[str, str, str] | None:
+    for button in session.get("last_buttons") or []:
+        choice = _parse_scheme_switch_button(button.get("id"))
+        if choice and choice[0] == action:
+            return choice
+    return None
+
+
+def _scheme_switch_confirmation(
+    target_scheme: str,
+    current_scheme: str,
+    previous_stage: str,
+    lang: str,
+) -> dict[str, Any]:
+    return {
+        "text": render_message(
+            "SCHEME_SWITCH_CONFIRM",
+            lang,
+            current_scheme=SCHEME_NAMES[current_scheme],
+            target_scheme=SCHEME_NAMES[target_scheme],
+        ),
+        "buttons": _scheme_switch_buttons(target_scheme, current_scheme, previous_stage, lang),
+        "session_updates": {"stage": "confirming_scheme_change"},
+    }
+
+
+def _buttons_for_stage(stage: str, lang: str) -> list[dict[str, str]]:
+    if stage in ("eligibility_ready", "ineligible", "eligibility_review"):
+        if stage == "eligibility_ready":
+            return [
+                render_button("CHECK_ELIGIBILITY", "CHECK_ELIGIBILITY", lang),
+                render_button("CONTINUE_DOCS", "CHECK_DOCUMENTS", lang),
+            ]
+        return render_buttons(lang)
+    if stage in ("awaiting_confirmation", "eligible_awaiting_confirmation"):
+        return [
+            render_button("CONFIRM_YES", "YES", lang),
+            render_button("CONFIRM_NO", "NO_RETAKE", lang),
+        ]
+    if stage == "eligible_documents_verified":
+        return [render_button("SUBMIT_APPLICATION", "SUBMIT", lang)]
+    return []
+
+
+def _apply_scheme_change(
+    target_scheme: str,
+    details: dict[str, Any],
+    session: dict[str, Any],
+    lang: str,
+) -> dict[str, Any]:
+    p3 = _load_p3_api()
+    context = dict(session.get("doc_context") or {"verified": {}})
+    verified = context.get("verified") or {}
+    if not isinstance(verified, dict):
+        raise ValueError("Document context verified field must be an object")
+    required_types = {item["doc_type"] for item in p3.required_documents(target_scheme)}
+    context["verified"] = {
+        doc_type: document
+        for doc_type, document in verified.items()
+        if doc_type in required_types
+    }
+
+    questions = _questions_for(target_scheme, lang)
+    pending = next(((field, prompt) for field, prompt in questions if field not in details), None)
+    if pending:
+        stage = "eligibility_check"
+        text = render_message(
+            "SCHEME_SWITCHED",
+            lang,
+            scheme_name=SCHEME_NAMES[target_scheme],
+            question=pending[1],
+        )
+        buttons = []
+    else:
+        stage = "eligibility_ready"
+        text = render_message("SCHEME_SWITCHED_READY", lang, scheme_name=SCHEME_NAMES[target_scheme])
+        buttons = [
+            render_button("CHECK_ELIGIBILITY", "CHECK_ELIGIBILITY", lang),
+            render_button("CONTINUE_DOCS", "CHECK_DOCUMENTS", lang),
+        ]
+
+    return {
+        "text": text,
+        "buttons": buttons,
+        "session_updates": {
+            "stage": stage,
+            "scheme_id": target_scheme,
+            "applicant_details": details,
+            "doc_context": context,
+            "pending_doc_type": None,
+            "pending_validation_result": None,
+        },
+    }
+
+
 def handle_payload(payload: dict[str, Any], p4_tools: P4Tools | None = None) -> dict[str, Any]:
     """Run the scheme-selection and eligibility-details conversation."""
     p4_tools = p4_tools or p4_tool_module.P4_TOOLS
@@ -429,6 +607,61 @@ def handle_payload(payload: dict[str, Any], p4_tools: P4Tools | None = None) -> 
     stage = session.get("stage", "idle")
     scheme_id = session.get("scheme_id")
     details = dict(session.get("applicant_details") or {})
+
+    if stage == "confirming_scheme_change":
+        switch_choice = _last_scheme_switch_choice(session, "SWITCH")
+        keep_choice = _last_scheme_switch_choice(session, "KEEP")
+        if (
+            not scheme_id
+            or not switch_choice
+            or not keep_choice
+            or switch_choice[2] != keep_choice[2]
+            or keep_choice[1] != scheme_id
+            or switch_choice[1] == scheme_id
+        ):
+            raise ValueError("Scheme-change confirmation is missing valid pending buttons")
+
+        selected = _parse_scheme_switch_button(message.get("button_id"))
+        if selected not in (switch_choice, keep_choice):
+            answer = _normalized_phrase(text)
+            if answer in {"yes", "y", "yes switch", "switch"}:
+                selected = switch_choice
+            elif answer in {"no", "n", "no stay", "stay", "keep current"}:
+                selected = keep_choice
+
+        if selected == switch_choice:
+            return _apply_scheme_change(switch_choice[1], details, session, lang)
+        if selected == keep_choice:
+            return {
+                "text": render_message(
+                    "SCHEME_SWITCH_STAYED",
+                    lang,
+                    scheme_name=SCHEME_NAMES[scheme_id],
+                ),
+                "buttons": _buttons_for_stage(keep_choice[2], lang),
+                "session_updates": {"stage": keep_choice[2]},
+            }
+        return _scheme_switch_confirmation(
+            switch_choice[1],
+            scheme_id,
+            switch_choice[2],
+            lang,
+        )
+
+    if scheme_id and stage in SCHEME_CHANGE_STAGES:
+        target_scheme = _scheme_change_target(message)
+        if target_scheme:
+            if target_scheme == scheme_id:
+                return {
+                    "text": render_message(
+                        "SCHEME_ALREADY_SELECTED",
+                        lang,
+                        scheme_name=SCHEME_NAMES[scheme_id],
+                    ),
+                    "buttons": _buttons_for_stage(stage, lang),
+                    "session_updates": {"stage": stage},
+                }
+            return _scheme_switch_confirmation(target_scheme, scheme_id, stage, lang)
 
     if stage in ("idle", "selecting_scheme") and not scheme_id:
         selected = _scheme_from_message(message)

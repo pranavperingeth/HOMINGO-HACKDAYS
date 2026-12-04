@@ -271,6 +271,119 @@ class TestConversationFlow(unittest.TestCase):
         self.assertEqual(reply["session_updates"]["stage"], "eligibility_ready")
         self.assertNotIn("marks_percentage", reply["session_updates"].get("applicant_details", {}))
 
+    def test_scheme_change_requires_confirmation_without_mutating_current_progress(self):
+        context = {"verified": {"aadhaar_id": {"name": "Anjali Menon"}}}
+        payload = self._payload(
+            stage="collecting_documents",
+            scheme_id="SCH-MERIT",
+            details={"name": "Anjali Menon"},
+            text="Senior Pension",
+        )
+        payload["session"]["doc_context"] = context
+        payload["session"]["pending_doc_type"] = "income_certificate"
+
+        reply = handle_payload(payload)
+
+        self.assertIn("Switch from", reply["text"])
+        self.assertEqual(reply["session_updates"], {"stage": "confirming_scheme_change"})
+        self.assertEqual(payload["session"]["scheme_id"], "SCH-MERIT")
+        self.assertEqual(payload["session"]["doc_context"], context)
+        self.assertEqual(
+            [button["id"].split(":")[1] for button in reply["buttons"]],
+            ["SWITCH", "KEEP"],
+        )
+
+    def test_confirmed_scheme_change_keeps_only_compatible_verified_documents(self):
+        details = {
+            "name": "Anjali Menon",
+            "dob": "2007-04-12",
+            "state": "Kerala",
+            "annual_income": 180000,
+            "marks_percentage": 91.5,
+        }
+        context = {
+            "verified": {
+                doc_type: {}
+                for doc_type in (
+                    "aadhaar_id",
+                    "income_certificate",
+                    "bank_passbook",
+                    "marksheet",
+                    "bonafide_certificate",
+                )
+            }
+        }
+        payload = self._payload(
+            stage="eligible_awaiting_confirmation",
+            scheme_id="SCH-MERIT",
+            details=details,
+            text="Senior Pension",
+        )
+        payload["session"].update(
+            {
+                "doc_context": context,
+                "pending_doc_type": "marksheet",
+                "pending_validation_result": {"confirm": [{"field": "name"}]},
+            }
+        )
+        prompt = handle_payload(payload)
+
+        confirmation = self._payload(
+            stage="confirming_scheme_change",
+            scheme_id="SCH-MERIT",
+            details=details,
+            text="yes",
+        )
+        confirmation["session"].update(
+            {
+                "doc_context": context,
+                "pending_doc_type": "marksheet",
+                "pending_validation_result": {"confirm": [{"field": "name"}]},
+                "last_buttons": prompt["buttons"],
+            }
+        )
+        reply = handle_payload(confirmation)
+
+        updates = reply["session_updates"]
+        self.assertEqual(updates["stage"], "eligibility_ready")
+        self.assertEqual(updates["scheme_id"], "SCH-PENSION")
+        self.assertEqual(updates["applicant_details"], details)
+        self.assertEqual(
+            set(updates["doc_context"]["verified"]),
+            {"aadhaar_id", "income_certificate", "bank_passbook"},
+        )
+        self.assertIsNone(updates["pending_doc_type"])
+        self.assertIsNone(updates["pending_validation_result"])
+
+    def test_declined_scheme_change_resumes_previous_document_prompt(self):
+        payload = self._payload(
+            stage="collecting_documents",
+            scheme_id="SCH-MERIT",
+            details={"name": "Anjali Menon"},
+            text="Senior Pension",
+        )
+        payload["session"]["pending_doc_type"] = "income_certificate"
+        prompt = handle_payload(payload)
+
+        confirmation = self._payload(
+            stage="confirming_scheme_change",
+            scheme_id="SCH-MERIT",
+            details={"name": "Anjali Menon"},
+            text="no",
+        )
+        confirmation["session"].update(
+            {
+                "pending_doc_type": "income_certificate",
+                "last_buttons": prompt["buttons"],
+            }
+        )
+        reply = handle_payload(confirmation)
+
+        self.assertEqual(reply["session_updates"]["stage"], "collecting_documents")
+        self.assertNotIn("pending_doc_type", reply["session_updates"])
+        self.assertEqual(confirmation["session"]["pending_doc_type"], "income_certificate")
+        self.assertIn("progress is unchanged", reply["text"])
+
     def test_module_hook_runs_shared_conversation_flow(self):
         reply = handle_message(
             CitizenSession(phone="+919876543210"),

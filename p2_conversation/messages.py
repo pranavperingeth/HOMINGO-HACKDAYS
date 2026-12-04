@@ -32,6 +32,27 @@ MESSAGES = {
         "en": "Please answer Yes or No, or type the corrected value.",
         "ml": None,
     },
+    "SCHEME_SWITCH_CONFIRM": {
+        "en": "Switch from {current_scheme} to {target_scheme}? Your applicant details and compatible verified documents will be kept.",
+        "ml": None,
+    },
+    "SCHEME_SWITCHED": {
+        "en": "Switched to {scheme_name}. Your applicant details and compatible verified documents are kept. {question}",
+        "ml": None,
+    },
+    "SCHEME_SWITCHED_READY": {
+        "en": "Switched to {scheme_name}. Your applicant details and compatible verified documents are kept. "
+        "No eligibility decision has been made for this scheme; choose an option below.",
+        "ml": None,
+    },
+    "SCHEME_SWITCH_STAYED": {
+        "en": "Okay, staying with {scheme_name}. Your existing progress is unchanged.",
+        "ml": None,
+    },
+    "SCHEME_ALREADY_SELECTED": {
+        "en": "You're already working on {scheme_name}. Your existing progress is unchanged.",
+        "ml": None,
+    },
     "DOCS_VERIFIED_SUBMIT": {
         "en": "Your documents are verified. Choose Submit application to send them to the department.",
         "ml": None,
@@ -114,6 +135,8 @@ BUTTON_LABELS = {
     "STATUS": {"en": "Check status", "ml": None},
     "YES": {"en": "Yes", "ml": None},
     "NO_RETAKE": {"en": "No, retake", "ml": None},
+    "YES_SWITCH": {"en": "Yes, switch", "ml": None},
+    "NO_STAY": {"en": "No, stay", "ml": None},
 }
 
 SCHEME_BUTTONS = (
