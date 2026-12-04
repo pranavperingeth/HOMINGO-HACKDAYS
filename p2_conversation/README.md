@@ -4,7 +4,9 @@ P2 provides the conversation handler used by P1. Its Python-module and HTTP adap
 
 ## Current checkpoint
 
-The English flow greets the citizen, offers the three locked schemes, and asks for applicant details one at a time. It does not decide eligibility; that verdict must come from the official rules service. Document collection and P4 tool integrations are later checkpoints.
+The English flow greets the citizen, offers the three locked schemes, and asks for applicant details one at a time. Citizens can opt into P3's document-readiness checks; these do not decide eligibility or submit an application. Eligibility decisions and department actions remain with P4.
+
+For offline tests, `DOCS_EXTRACTOR=mock` only recognizes P3's sample images with matching `.truth.json` sidecars. Real WhatsApp uploads need P3's live extractor configured with `DOCS_EXTRACTOR=llm` and `OPENROUTER_API_KEY`.
 
 ## Connect to P1
 

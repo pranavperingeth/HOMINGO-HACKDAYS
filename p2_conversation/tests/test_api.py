@@ -1,8 +1,12 @@
+import os
+from pathlib import Path
 import unittest
 from unittest.mock import patch
 
 from p1_bot_core.models import CitizenSession, IncomingMessage
 from p2_conversation.api import create_app, handle_message, handle_payload
+
+SAMPLES = Path(__file__).resolve().parents[2] / "p3_documents" / "samples"
 
 
 class TestP2Adapters(unittest.TestCase):
@@ -73,6 +77,35 @@ class TestConversationFlow(unittest.TestCase):
                 "stage": stage,
                 "scheme_id": scheme_id,
                 "applicant_details": details or {},
+            },
+        }
+
+    def _document_payload(
+        self,
+        *,
+        stage="collecting_documents",
+        scheme_id="SCH-PENSION",
+        doc_type="aadhaar_id",
+        path=None,
+        context=None,
+        pending_result=None,
+        text="",
+        button_id=None,
+    ):
+        return {
+            "phone": "+919876543210",
+            "message": {
+                "type": "interactive" if button_id else ("image" if path else "text"),
+                "text": text,
+                "button_id": button_id,
+                "media": {"local_path": str(path)} if path else None,
+            },
+            "session": {
+                "stage": stage,
+                "scheme_id": scheme_id,
+                "pending_doc_type": doc_type,
+                "pending_validation_result": pending_result,
+                "doc_context": context or {"verified": {}},
             },
         }
 
@@ -165,7 +198,7 @@ class TestConversationFlow(unittest.TestCase):
         )
 
         self.assertEqual(reply["session_updates"]["stage"], "eligibility_ready")
-        self.assertIn("has not been decided", reply["text"])
+        self.assertIn("has not been checked", reply["text"])
         self.assertNotIn("eligible", reply["session_updates"])
 
     def test_pension_skips_marks_question(self):
@@ -195,6 +228,107 @@ class TestConversationFlow(unittest.TestCase):
 
         self.assertIn("Hello!", reply["text"])
         self.assertEqual(len(reply["buttons"]), 3)
+
+    def test_check_documents_starts_with_first_missing_document(self):
+        payload = self._payload(stage="eligibility_ready", scheme_id="SCH-PENSION", button_id="CONTINUE_DOCS")
+
+        with patch.dict(os.environ, {"DOCS_EXTRACTOR": "mock"}):
+            reply = handle_payload(payload)
+
+        self.assertEqual(reply["session_updates"]["stage"], "collecting_documents")
+        self.assertEqual(reply["session_updates"]["pending_doc_type"], "aadhaar_id")
+        self.assertIn("Aadhaar-style ID", reply["text"])
+        self.assertIn("does not determine eligibility", reply["text"])
+
+    def test_complete_checklist_does_not_submit_an_application(self):
+        payload = self._payload(stage="eligibility_ready", scheme_id="SCH-PENSION", button_id="CONTINUE_DOCS")
+        payload["session"]["doc_context"] = {
+            "verified": {
+                "aadhaar_id": {},
+                "income_certificate": {},
+                "bank_passbook": {},
+            }
+        }
+
+        with patch.dict(os.environ, {"DOCS_EXTRACTOR": "mock"}):
+            reply = handle_payload(payload)
+
+        self.assertEqual(reply["session_updates"]["stage"], "documents_verified")
+        self.assertNotIn("application_id", reply["session_updates"])
+        self.assertIn("does not determine eligibility or submit an application", reply["text"])
+
+    def test_valid_document_advances_to_next_missing_document(self):
+        payload = self._document_payload(path=SAMPLES / "senior_aadhaar_id.png")
+
+        with patch.dict(os.environ, {"DOCS_EXTRACTOR": "mock"}):
+            reply = handle_payload(payload)
+
+        self.assertEqual(reply["session_updates"]["stage"], "collecting_documents")
+        self.assertEqual(reply["session_updates"]["pending_doc_type"], "income_certificate")
+        self.assertIn("income certificate", reply["text"])
+        self.assertEqual(
+            reply["session_updates"]["doc_context"]["verified"]["aadhaar_id"]["name"],
+            "Gopalan Nair",
+        )
+
+    def test_wrong_document_asks_for_expected_document_again(self):
+        payload = self._document_payload(path=SAMPLES / "student_marksheet.png")
+
+        with patch.dict(os.environ, {"DOCS_EXTRACTOR": "mock"}):
+            reply = handle_payload(payload)
+
+        self.assertEqual(reply["session_updates"]["stage"], "collecting_documents")
+        self.assertEqual(reply["session_updates"]["pending_doc_type"], "aadhaar_id")
+        self.assertIn("looks like your", reply["text"])
+
+    def test_document_confirmation_yes_accepts_p3_result_and_advances(self):
+        context = {"verified": {"aadhaar_id": {"name": "Anjali S Menon", "dob": "2007-04-12"}}}
+        upload = self._document_payload(
+            scheme_id="SCH-MERIT",
+            doc_type="marksheet",
+            path=SAMPLES / "bad_marksheet_name_typo.png",
+            context=context,
+        )
+        with patch.dict(os.environ, {"DOCS_EXTRACTOR": "mock"}):
+            confirmation = handle_payload(upload)
+
+        self.assertEqual(confirmation["session_updates"]["stage"], "awaiting_confirmation")
+        self.assertEqual(
+            [button["id"] for button in confirmation["buttons"]],
+            ["CONFIRM_YES", "CONFIRM_NO"],
+        )
+
+        pending = confirmation["session_updates"]["pending_validation_result"]
+        retake = handle_payload(
+            self._document_payload(
+                stage="awaiting_confirmation",
+                scheme_id="SCH-MERIT",
+                doc_type="marksheet",
+                context=context,
+                pending_result=pending,
+                text="No",
+                button_id="CONFIRM_NO",
+            )
+        )
+        self.assertEqual(retake["session_updates"]["stage"], "collecting_documents")
+        self.assertIsNone(retake["session_updates"]["pending_validation_result"])
+        self.assertIn("retake the document", retake["text"])
+
+        answer = self._document_payload(
+            stage="awaiting_confirmation",
+            scheme_id="SCH-MERIT",
+            doc_type="marksheet",
+            context=context,
+            pending_result=pending,
+            text="Yes",
+            button_id="CONFIRM_YES",
+        )
+        with patch.dict(os.environ, {"DOCS_EXTRACTOR": "mock"}):
+            accepted = handle_payload(answer)
+
+        self.assertEqual(accepted["session_updates"]["stage"], "collecting_documents")
+        self.assertEqual(accepted["session_updates"]["pending_doc_type"], "income_certificate")
+        self.assertIn("Anjana S Menon", accepted["session_updates"]["doc_context"]["verified"]["marksheet"]["name"])
 
 
 if __name__ == "__main__":

@@ -1,11 +1,14 @@
 """P2 adapters for P1's in-process and HTTP integration modes."""
 from datetime import date, datetime
+import importlib
+import os
 import re
+import sys
 from typing import Any, Callable
 
 from flask import Flask, jsonify, request
 
-from p1_bot_core.config import SCHEME_NAMES
+from p1_bot_core.config import REPO_ROOT, SCHEME_NAMES
 from p1_bot_core.models import CitizenSession, IncomingMessage
 
 PayloadHandler = Callable[[dict[str, Any]], dict[str, Any]]
@@ -22,6 +25,15 @@ COMMON_QUESTIONS = [
     ("annual_income", "What is the household's annual income in rupees?"),
 ]
 MARKS_QUESTION = ("marks_percentage", "What percentage did the applicant score?")
+
+
+def _load_p3_api():
+    p3_dir = str((REPO_ROOT / "p3_documents").resolve())
+    if p3_dir not in sys.path:
+        sys.path.insert(0, p3_dir)
+    if "DOCS_EXTRACTOR" not in os.environ and not os.getenv("OPENROUTER_API_KEY"):
+        os.environ["DOCS_EXTRACTOR"] = "mock"
+    return importlib.import_module("api")
 
 
 def _scheme_from_message(message: dict[str, Any]) -> str | None:
@@ -81,6 +93,92 @@ def _parse_answer(field: str, text: str) -> tuple[Any, str | None]:
     raise ValueError(f"Unknown eligibility field: {field}")
 
 
+def _document_prompt(p3: Any, scheme_id: str, doc_type: str) -> str:
+    labels = {item["doc_type"]: item["label"] for item in p3.required_documents(scheme_id)}
+    return f"Please send a clear photo of your *{labels[doc_type]}*."
+
+
+def _start_document_check(p3: Any, scheme_id: str, context: dict[str, Any]) -> dict[str, Any]:
+    check = p3.check_scheme_documents(scheme_id, context, lang="en")
+    missing = check["missing"]
+    if not missing:
+        return {
+            "text": (
+                f"{check['citizen_message']}\n"
+                "This checks document readiness only; it does not determine eligibility or submit an application."
+            ),
+            "session_updates": {"stage": "documents_verified", "pending_doc_type": None},
+        }
+    doc_type = missing[0]
+    return {
+        "text": (
+            f"{check['citizen_message']}\n"
+            "This checks document readiness only; it does not determine eligibility.\n"
+            f"{_document_prompt(p3, scheme_id, doc_type)}"
+        ),
+        "session_updates": {"stage": "collecting_documents", "pending_doc_type": doc_type},
+    }
+
+
+def _handle_document_result(
+    p3: Any,
+    result: dict[str, Any],
+    scheme_id: str,
+    context: dict[str, Any],
+) -> dict[str, Any]:
+    if result["status"] == "ok":
+        updated_context = p3.add_to_context(dict(context), result)
+        next_check = p3.check_scheme_documents(scheme_id, updated_context, lang="en")
+        if next_check["complete"]:
+            return {
+                "text": (
+                    f"{result['citizen_message']}\n{next_check['citizen_message']}\n"
+                    "Eligibility has not been decided, and no application has been submitted."
+                ),
+                "session_updates": {
+                    "stage": "documents_verified",
+                    "doc_context": updated_context,
+                    "pending_doc_type": None,
+                    "pending_validation_result": None,
+                },
+            }
+
+        next_doc = next_check["missing"][0]
+        return {
+            "text": f"{result['citizen_message']}\n{_document_prompt(p3, scheme_id, next_doc)}",
+            "session_updates": {
+                "stage": "collecting_documents",
+                "doc_context": updated_context,
+                "pending_doc_type": next_doc,
+                "pending_validation_result": None,
+            },
+        }
+
+    if result["status"] == "needs_confirmation":
+        return {
+            "text": result["citizen_message"],
+            "buttons": [
+                {"id": "CONFIRM_YES", "title": "Yes"},
+                {"id": "CONFIRM_NO", "title": "No, retake"},
+            ],
+            "session_updates": {
+                "stage": "awaiting_confirmation",
+                "pending_validation_result": result,
+            },
+        }
+
+    if result["status"] == "needs_fix":
+        return {
+            "text": result["citizen_message"],
+            "session_updates": {
+                "stage": "collecting_documents",
+                "pending_validation_result": None,
+                "pending_doc_type": result["expected_type"],
+            },
+        }
+    raise ValueError(f"Unknown P3 document validation status: {result['status']!r}")
+
+
 def handle_payload(payload: dict[str, Any]) -> dict[str, Any]:
     """Run the English scheme-selection and eligibility-details conversation."""
     message = payload["message"]
@@ -114,7 +212,11 @@ def handle_payload(payload: dict[str, Any]) -> dict[str, Any]:
         pending = next(((field, prompt) for field, prompt in questions if field not in details), None)
         if pending is None:
             return {
-                "text": "I have collected the requested details. Eligibility has not been decided; it must be checked against the official scheme rules.",
+                "text": (
+                    "I have collected the requested details. Eligibility has not been checked. "
+                    "You can ask me to check document readiness, but that does not mean you are eligible."
+                ),
+                "buttons": [{"id": "CONTINUE_DOCS", "title": "Check documents"}],
                 "session_updates": {"stage": "eligibility_ready", "applicant_details": details},
             }
 
@@ -134,14 +236,96 @@ def handle_payload(payload: dict[str, Any]) -> dict[str, Any]:
                 "session_updates": {"stage": "eligibility_check", "applicant_details": details},
             }
         return {
-            "text": "I have collected the requested details. Eligibility has not been decided; it must be checked against the official scheme rules.",
+            "text": (
+                "I have collected the requested details. Eligibility has not been checked. "
+                "You can ask me to check document readiness, but that does not mean you are eligible."
+            ),
+            "buttons": [{"id": "CONTINUE_DOCS", "title": "Check documents"}],
             "session_updates": {"stage": "eligibility_ready", "applicant_details": details},
         }
 
     if stage == "eligibility_ready" and scheme_id:
+        if message.get("button_id") == "CONTINUE_DOCS" or text.strip().casefold() in ("documents", "check documents"):
+            p3 = _load_p3_api()
+            return _start_document_check(p3, scheme_id, session.get("doc_context") or {"verified": {}})
         return {
-            "text": "Your details are ready for an official eligibility check. I can't provide a verdict until the scheme rules service is connected.",
+            "text": (
+                "Eligibility has not been checked. You may request a document-readiness check, "
+                "but it does not determine eligibility."
+            ),
+            "buttons": [{"id": "CONTINUE_DOCS", "title": "Check documents"}],
             "session_updates": {"stage": "eligibility_ready"},
+        }
+
+    if stage == "collecting_documents" and scheme_id:
+        p3 = _load_p3_api()
+        context = session.get("doc_context") or {"verified": {}}
+        media = message.get("media") or {}
+        expected_type = session.get("pending_doc_type")
+        if not media.get("local_path"):
+            if not expected_type:
+                return _start_document_check(p3, scheme_id, context)
+            return {
+                "text": _document_prompt(p3, scheme_id, expected_type),
+                "session_updates": {"stage": "collecting_documents"},
+            }
+
+        if not expected_type:
+            missing = p3.check_scheme_documents(scheme_id, context, lang="en")["missing"]
+            if not missing:
+                return _start_document_check(p3, scheme_id, context)
+            expected_type = missing[0]
+        result = p3.validate_document(
+            media["local_path"],
+            expected_type,
+            scheme_id=scheme_id,
+            context=context,
+            lang="en",
+        )
+        return _handle_document_result(p3, result, scheme_id, context)
+
+    if stage == "awaiting_confirmation" and scheme_id:
+        pending = session.get("pending_validation_result")
+        if not pending:
+            raise ValueError("Awaiting document confirmation without a pending P3 result")
+        confirms = pending.get("confirm") or []
+        if not confirms:
+            raise ValueError("P3 confirmation result did not include a field to confirm")
+        field = confirms[0]["field"]
+        answer = text.strip().casefold()
+        button_id = message.get("button_id")
+        p3 = _load_p3_api()
+        if button_id == "CONFIRM_NO" or answer in ("no", "nope", "retake"):
+            pending_doc_type = session.get("pending_doc_type")
+            if not pending_doc_type:
+                raise ValueError("P3 confirmation session is missing pending_doc_type")
+            return {
+                "text": f"Okay. Please retake the document.\n{_document_prompt(p3, scheme_id, pending_doc_type)}",
+                "session_updates": {
+                    "stage": "collecting_documents",
+                    "pending_validation_result": None,
+                },
+            }
+
+        corrected_value = None if button_id == "CONFIRM_YES" or answer in ("yes", "y", "same") else text
+        result = p3.confirm_field(
+            pending,
+            field,
+            context=session.get("doc_context") or {"verified": {}},
+            corrected_value=corrected_value,
+            lang="en",
+        )
+        return _handle_document_result(
+            p3,
+            result,
+            scheme_id,
+            session.get("doc_context") or {"verified": {}},
+        )
+
+    if stage == "documents_verified" and scheme_id:
+        return {
+            "text": "Document checks are complete. Eligibility has not been decided, and no application has been submitted.",
+            "session_updates": {"stage": "documents_verified"},
         }
 
     return {
