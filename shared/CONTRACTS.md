@@ -10,7 +10,7 @@ Aligned with `p3_documents/config.py`:
 
 ## 2. P1 (Bot Core) <-> P2 (Conversation AI) Contract
 
-P1 passes each inbound WhatsApp message to P2 as a normalized dict (or via HTTP `POST {P2_AGENT_URL}/turn` or Python callable `handle_message(payload)`):
+P1 passes each inbound WhatsApp message to P2 as a normalized dict over HTTP (`POST {P2_AGENT_URL}/turn`). For Python-module integration, P1 calls `handle_message(session, message)` with the `CitizenSession` and `IncomingMessage` models; P2 adapts these to the same JSON payload:
 
 ```json
 {
