@@ -15,6 +15,23 @@ MESSAGES = {
     "MARKS_INVALID": {"en": "Please enter the percentage as a number from 0 to 100.", "ml": None},
     "MARKS_OUT_OF_RANGE": {"en": "The percentage must be between 0 and 100.", "ml": None},
     "DOCUMENT_PROMPT": {"en": "Please send a clear photo of your *{label}*.", "ml": None},
+    "CLARIFY_ANSWER": {
+        "en": "I didn't understand that. Please answer this question: {question}",
+        "ml": None,
+    },
+    "CLARIFY_DOCUMENT": {
+        "en": "Please upload your *{label}*, or tell me if you don't have it.",
+        "ml": None,
+    },
+    "DOCUMENT_NOT_AVAILABLE": {
+        "en": "The {label} is required for this scheme. If you don't have it, contact the department "
+        "responsible for the scheme to ask about accepted alternatives. I don't have verified office contact details.",
+        "ml": None,
+    },
+    "CLARIFY_CONFIRMATION": {
+        "en": "Please answer Yes or No, or type the corrected value.",
+        "ml": None,
+    },
     "DOCS_VERIFIED_SUBMIT": {
         "en": "Your documents are verified. Choose Submit application to send them to the department.",
         "ml": None,

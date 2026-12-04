@@ -8,6 +8,10 @@ The English flow greets the citizen, offers the three locked schemes, and asks f
 
 P2-authored citizen messages and button titles are centralized in `p2_conversation/messages.py`. Each entry is keyed by message or button ID and supports language-specific copy with English fallback. Malayalam translations can be added there later; messages produced by P3 remain owned by P3.
 
+## Phase 2 progress
+
+Wrong uploads continue from P3's expected-document result. Ambiguous replies during intake or document confirmation do not save an answer or advance the flow. If a citizen says a requested document is unavailable, P2 keeps collection pending and advises contacting the responsible department without inventing office contact details.
+
 For offline tests, `DOCS_EXTRACTOR=mock` only recognizes P3's sample images with matching `.truth.json` sidecars. Real WhatsApp uploads need P3's live extractor configured with `DOCS_EXTRACTOR=llm` and `OPENROUTER_API_KEY`.
 
 ## P4 tool boundary

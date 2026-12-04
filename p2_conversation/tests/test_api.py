@@ -217,6 +217,20 @@ class TestConversationFlow(unittest.TestCase):
         self.assertIn("date of birth", reply["text"])
         self.assertNotIn("applicant_details", reply["session_updates"])
 
+    def test_ambiguous_answer_does_not_save_a_value(self):
+        reply = handle_payload(
+            self._payload(
+                stage="eligibility_check",
+                scheme_id="SCH-PENSION",
+                text="I don't know",
+            )
+        )
+
+        self.assertIn("answer this question", reply["text"])
+        self.assertIn("full name", reply["text"])
+        self.assertEqual(reply["session_updates"]["stage"], "eligibility_check")
+        self.assertNotIn("applicant_details", reply["session_updates"])
+
     def test_completed_details_do_not_produce_an_eligibility_verdict(self):
         details = {
             "name": "Anjali Menon",
@@ -276,6 +290,32 @@ class TestConversationFlow(unittest.TestCase):
         self.assertEqual(reply["session_updates"]["pending_doc_type"], "aadhaar_id")
         self.assertIn("Aadhaar-style ID", reply["text"])
         self.assertIn("does not determine eligibility", reply["text"])
+
+    def test_missing_document_reply_keeps_collection_pending_and_gives_safe_guidance(self):
+        reply = handle_payload(
+            self._document_payload(
+                doc_type="income_certificate",
+                text="I don't have it",
+            )
+        )
+
+        self.assertEqual(reply["session_updates"]["stage"], "collecting_documents")
+        self.assertEqual(reply["session_updates"]["pending_doc_type"], "income_certificate")
+        self.assertIn("contact the department responsible", reply["text"])
+        self.assertIn("don't have verified office contact details", reply["text"])
+        self.assertNotIn("application_id", reply["session_updates"])
+
+    def test_ambiguous_document_request_repeats_the_pending_upload(self):
+        reply = handle_payload(
+            self._document_payload(
+                doc_type="income_certificate",
+                text="What do you mean?",
+            )
+        )
+
+        self.assertIn("upload your *income certificate*", reply["text"])
+        self.assertEqual(reply["session_updates"]["stage"], "collecting_documents")
+        self.assertEqual(reply["session_updates"]["pending_doc_type"], "income_certificate")
 
     def test_complete_checklist_does_not_submit_an_application(self):
         payload = self._payload(stage="eligibility_ready", scheme_id="SCH-PENSION", button_id="CONTINUE_DOCS")
@@ -467,6 +507,27 @@ class TestConversationFlow(unittest.TestCase):
         self.assertEqual(reply["session_updates"]["stage"], "collecting_documents")
         self.assertEqual(reply["session_updates"]["pending_doc_type"], "aadhaar_id")
         self.assertIn("looks like your", reply["text"])
+
+    def test_ambiguous_document_confirmation_does_not_confirm_a_value(self):
+        payload = self._document_payload(
+            stage="awaiting_confirmation",
+            pending_result={
+                "confirm": [{"field": "name"}],
+                "citizen_message": "Is this the same person?",
+            },
+            text="What do you mean?",
+        )
+
+        reply = handle_payload(payload)
+
+        self.assertIn("Please answer Yes or No", reply["text"])
+        self.assertIn("Is this the same person?", reply["text"])
+        self.assertEqual(reply["session_updates"]["stage"], "awaiting_confirmation")
+        self.assertNotIn("pending_validation_result", reply["session_updates"])
+        self.assertEqual(
+            [button["id"] for button in reply["buttons"]],
+            ["CONFIRM_YES", "CONFIRM_NO"],
+        )
 
     def test_document_confirmation_yes_accepts_p3_result_and_advances(self):
         context = {"verified": {"aadhaar_id": {"name": "Anjali S Menon", "dob": "2007-04-12"}}}

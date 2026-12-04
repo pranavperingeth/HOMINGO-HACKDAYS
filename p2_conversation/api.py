@@ -51,6 +51,31 @@ def _scheme_from_message(message: dict[str, Any]) -> str | None:
     return None
 
 
+def _normalized_phrase(text: str) -> str:
+    return " ".join(re.sub(r"[^\w\s]", "", text.casefold()).split())
+
+
+def _is_ambiguous_request(text: str) -> bool:
+    return _normalized_phrase(text) in {
+        "help",
+        "not sure",
+        "im not sure",
+        "i dont know",
+        "dont know",
+        "i dont understand",
+        "what",
+        "what do you mean",
+        "what does that mean",
+    }
+
+
+def _is_missing_document_reply(text: str) -> bool:
+    phrase = _normalized_phrase(text)
+    return phrase in {"not available", "dont have it", "i dont have it"} or phrase.startswith(
+        ("i dont have ", "i cannot provide ", "cant provide ")
+    )
+
+
 def _questions_for(scheme_id: str, lang: str) -> list[tuple[str, str]]:
     questions = list(COMMON_QUESTIONS)
     if scheme_id in ("SCH-MERIT", "SCH-GIRL"):
@@ -438,6 +463,11 @@ def handle_payload(payload: dict[str, Any], p4_tools: P4Tools | None = None) -> 
             }
 
         field, prompt = pending
+        if message.get("type") == "text" and _is_ambiguous_request(text):
+            return {
+                "text": render_message("CLARIFY_ANSWER", lang, question=prompt),
+                "session_updates": {"stage": "eligibility_check"},
+            }
         value, error = _parse_answer(field, text, lang) if message.get("type") == "text" else (
             None,
             render_message("TEXT_ANSWER_REQUIRED", lang),
@@ -485,9 +515,22 @@ def handle_payload(payload: dict[str, Any], p4_tools: P4Tools | None = None) -> 
         if not media.get("local_path"):
             if not expected_type:
                 return _start_document_check(p3, scheme_id, context, lang, eligibility_approved=eligible)
+            label = next(
+                item["label"] for item in p3.required_documents(scheme_id) if item["doc_type"] == expected_type
+            )
+            if message.get("type") == "text" and _is_missing_document_reply(text):
+                return {
+                    "text": render_message("DOCUMENT_NOT_AVAILABLE", lang, label=label),
+                    "session_updates": {"stage": stage, "pending_doc_type": expected_type},
+                }
+            if message.get("type") == "text" and _is_ambiguous_request(text):
+                return {
+                    "text": render_message("CLARIFY_DOCUMENT", lang, label=label),
+                    "session_updates": {"stage": stage, "pending_doc_type": expected_type},
+                }
             return {
                 "text": _document_prompt(p3, scheme_id, expected_type, lang),
-                "session_updates": {"stage": stage},
+                "session_updates": {"stage": stage, "pending_doc_type": expected_type},
             }
 
         if not expected_type:
@@ -522,6 +565,15 @@ def handle_payload(payload: dict[str, Any], p4_tools: P4Tools | None = None) -> 
         field = confirms[0]["field"]
         answer = text.strip().casefold()
         button_id = message.get("button_id")
+        if button_id not in ("CONFIRM_YES", "CONFIRM_NO") and _is_ambiguous_request(text):
+            return {
+                "text": f"{render_message('CLARIFY_CONFIRMATION', lang)}\n{pending['citizen_message']}",
+                "buttons": [
+                    render_button("CONFIRM_YES", "YES", lang),
+                    render_button("CONFIRM_NO", "NO_RETAKE", lang),
+                ],
+                "session_updates": {"stage": stage},
+            }
         p3 = _load_p3_api()
         if button_id == "CONFIRM_NO" or answer in ("no", "nope", "retake"):
             pending_doc_type = session.get("pending_doc_type")
