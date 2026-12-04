@@ -8,6 +8,10 @@ The English flow greets the citizen, offers the three locked schemes, and asks f
 
 For offline tests, `DOCS_EXTRACTOR=mock` only recognizes P3's sample images with matching `.truth.json` sidecars. Real WhatsApp uploads need P3's live extractor configured with `DOCS_EXTRACTOR=llm` and `OPENROUTER_API_KEY`.
 
+## P4 tool boundary
+
+`p2_conversation.tools.P4_TOOLS` defaults to `UnavailableP4Tools`. Replace it with an adapter implementing `check_eligibility(scheme_id, applicant_details)`, `submit_application(application)`, and `get_status(application_id)` when P4's service contract is available. Eligibility results must contain `eligible` (`true`, `false`, or `null`) and `reasons`; submission receives verified application data and returns P4's `application_id`; status returns P4's `status` and optional `reason`. P2 rechecks eligibility immediately before submission. Until P4 is connected, P2 reports tools as unavailable and does not invent a verdict, application ID, or status.
+
 ## Connect to P1
 
 From the repository root, install the existing P1 dependencies:

@@ -5,8 +5,34 @@ from unittest.mock import patch
 
 from p1_bot_core.models import CitizenSession, IncomingMessage
 from p2_conversation.api import create_app, handle_message, handle_payload
+from p2_conversation.tools import ToolUnavailable
 
 SAMPLES = Path(__file__).resolve().parents[2] / "p3_documents" / "samples"
+
+
+class FakeP4Tools:
+    def __init__(self, *, eligibility=None, submission=None, status=None, submit_unavailable=False):
+        self.eligibility = eligibility if eligibility is not None else {"eligible": True, "reasons": []}
+        self.submission = submission if submission is not None else {"application_id": "APP-TEST-1"}
+        self.status = status if status is not None else {"status": "under_review", "reason": None}
+        self.checked = []
+        self.submitted = []
+        self.status_queries = []
+        self.submit_unavailable = submit_unavailable
+
+    def check_eligibility(self, scheme_id, applicant_details):
+        self.checked.append((scheme_id, applicant_details))
+        return self.eligibility
+
+    def submit_application(self, application):
+        self.submitted.append(application)
+        if self.submit_unavailable:
+            raise ToolUnavailable("submission is unavailable")
+        return self.submission
+
+    def get_status(self, application_id):
+        self.status_queries.append(application_id)
+        return self.status
 
 
 class TestP2Adapters(unittest.TestCase):
@@ -256,6 +282,156 @@ class TestConversationFlow(unittest.TestCase):
         self.assertEqual(reply["session_updates"]["stage"], "documents_verified")
         self.assertNotIn("application_id", reply["session_updates"])
         self.assertIn("does not determine eligibility or submit an application", reply["text"])
+
+    def test_p4_eligibility_result_is_authoritative(self):
+        details = {"name": "Gopalan Nair", "dob": "1955-08-03", "state": "Kerala", "annual_income": 60000}
+        payload = self._payload(
+            stage="eligibility_ready",
+            scheme_id="SCH-PENSION",
+            details=details,
+            button_id="CHECK_ELIGIBILITY",
+        )
+        tools = FakeP4Tools(eligibility={"eligible": True, "reasons": ["Age and income rules passed."]})
+
+        with patch.dict(os.environ, {"DOCS_EXTRACTOR": "mock"}):
+            reply = handle_payload(payload, tools)
+
+        self.assertEqual(tools.checked, [("SCH-PENSION", details)])
+        self.assertEqual(reply["session_updates"]["stage"], "eligible_collecting_documents")
+        self.assertIn("official rules service says you are eligible", reply["text"])
+        self.assertEqual(reply["session_updates"]["pending_doc_type"], "aadhaar_id")
+
+    def test_p4_ineligible_result_stops_document_collection(self):
+        payload = self._payload(
+            stage="eligibility_ready",
+            scheme_id="SCH-PENSION",
+            details={"name": "Gopalan Nair"},
+            button_id="CHECK_ELIGIBILITY",
+        )
+        tools = FakeP4Tools(eligibility={"eligible": False, "reasons": ["Income exceeds the scheme limit."]})
+
+        reply = handle_payload(payload, tools)
+
+        self.assertEqual(reply["session_updates"]["stage"], "ineligible")
+        self.assertIn("Income exceeds the scheme limit.", reply["text"])
+        self.assertNotIn("pending_doc_type", reply["session_updates"])
+
+    def test_indeterminate_p4_result_is_not_converted_to_a_verdict(self):
+        payload = self._payload(
+            stage="eligibility_ready",
+            scheme_id="SCH-PENSION",
+            details={"name": "Gopalan Nair"},
+            button_id="CHECK_ELIGIBILITY",
+        )
+        tools = FakeP4Tools(eligibility={"eligible": None, "reasons": ["Needs department review."]})
+
+        reply = handle_payload(payload, tools)
+
+        self.assertEqual(reply["session_updates"]["stage"], "eligibility_review")
+        self.assertIn("could not determine eligibility", reply["text"])
+        self.assertNotIn("eligible", reply["session_updates"])
+
+    def test_submission_requires_verified_documents_and_persists_p4_id(self):
+        context = {
+            "verified": {
+                "aadhaar_id": {"name": "Gopalan Nair"},
+                "income_certificate": {"name": "Gopalan Nair"},
+                "bank_passbook": {"name": "Gopalan Nair"},
+            }
+        }
+        payload = self._payload(
+            stage="eligible_documents_verified",
+            scheme_id="SCH-PENSION",
+            details={"name": "Gopalan Nair"},
+            button_id="SUBMIT_APPLICATION",
+        )
+        payload["session"]["doc_context"] = context
+        tools = FakeP4Tools()
+
+        with patch.dict(os.environ, {"DOCS_EXTRACTOR": "mock"}):
+            reply = handle_payload(payload, tools)
+
+        self.assertEqual(reply["session_updates"]["application_id"], "APP-TEST-1")
+        self.assertEqual(reply["session_updates"]["stage"], "submitted")
+        self.assertEqual(tools.submitted[0]["check_results"], {"eligible": True, "reasons": []})
+        self.assertNotIn("application_id", tools.submitted[0])
+
+    def test_submission_does_not_call_p4_when_documents_are_missing(self):
+        payload = self._payload(
+            stage="eligible_documents_verified",
+            scheme_id="SCH-PENSION",
+            details={"name": "Gopalan Nair"},
+            button_id="SUBMIT_APPLICATION",
+        )
+        tools = FakeP4Tools()
+
+        with patch.dict(os.environ, {"DOCS_EXTRACTOR": "mock"}):
+            reply = handle_payload(payload, tools)
+
+        self.assertEqual(reply["session_updates"]["stage"], "eligible_collecting_documents")
+        self.assertEqual(reply["session_updates"]["pending_doc_type"], "aadhaar_id")
+        self.assertEqual(tools.submitted, [])
+        self.assertNotIn("application_id", reply["session_updates"])
+
+    def test_submit_rechecks_eligibility_and_stops_if_rules_change(self):
+        payload = self._payload(
+            stage="eligible_documents_verified",
+            scheme_id="SCH-PENSION",
+            details={"name": "Gopalan Nair"},
+            button_id="SUBMIT_APPLICATION",
+        )
+        payload["session"]["doc_context"] = {
+            "verified": {"aadhaar_id": {}, "income_certificate": {}, "bank_passbook": {}}
+        }
+        tools = FakeP4Tools(eligibility={"eligible": False, "reasons": ["Income changed."]})
+
+        with patch.dict(os.environ, {"DOCS_EXTRACTOR": "mock"}):
+            reply = handle_payload(payload, tools)
+
+        self.assertEqual(reply["session_updates"]["stage"], "ineligible")
+        self.assertEqual(tools.submitted, [])
+
+    def test_status_uses_p4_result_and_application_id(self):
+        payload = self._payload(
+            stage="submitted",
+            scheme_id="SCH-PENSION",
+            text="check status",
+        )
+        payload["session"]["application_id"] = "APP-TEST-1"
+        tools = FakeP4Tools(status={"status": "under_review", "reason": "Documents are being reviewed."})
+
+        reply = handle_payload(payload, tools)
+
+        self.assertEqual(tools.status_queries, ["APP-TEST-1"])
+        self.assertIn("under_review", reply["text"])
+        self.assertIn("Documents are being reviewed.", reply["text"])
+
+    def test_unavailable_p4_tools_never_fabricate_results(self):
+        eligibility_payload = self._payload(
+            stage="eligibility_ready",
+            scheme_id="SCH-PENSION",
+            button_id="CHECK_ELIGIBILITY",
+        )
+        eligibility = handle_payload(eligibility_payload)
+        self.assertEqual(eligibility["session_updates"]["stage"], "eligibility_ready")
+        self.assertIn("No decision has been made.", eligibility["text"])
+        self.assertNotIn("eligible", eligibility["session_updates"])
+
+        submission_payload = self._payload(
+            stage="eligible_documents_verified",
+            scheme_id="SCH-PENSION",
+            button_id="SUBMIT_APPLICATION",
+        )
+        submission_payload["session"]["doc_context"] = {
+            "verified": {"aadhaar_id": {}, "income_certificate": {}, "bank_passbook": {}}
+        }
+        tools = FakeP4Tools(submit_unavailable=True)
+        with patch.dict(os.environ, {"DOCS_EXTRACTOR": "mock"}):
+            submission = handle_payload(submission_payload, tools)
+        self.assertEqual(submission["session_updates"]["stage"], "eligible_documents_verified")
+        self.assertIn("has not been submitted", submission["text"])
+        self.assertNotIn("application_id", submission["session_updates"])
+        self.assertEqual(len(tools.submitted), 1)
 
     def test_valid_document_advances_to_next_missing_document(self):
         payload = self._document_payload(path=SAMPLES / "senior_aadhaar_id.png")
