@@ -4,7 +4,7 @@ P2 provides the conversation handler used by P1. Its Python-module and HTTP adap
 
 ## Current checkpoint
 
-The adapters and contract tests are in place. The conversation flow is not implemented yet; the default `/turn` response is HTTP 501 until the next checkpoint.
+The English flow greets the citizen, offers the three locked schemes, and asks for applicant details one at a time. It does not decide eligibility; that verdict must come from the official rules service. Document collection and P4 tool integrations are later checkpoints.
 
 ## Connect to P1
 
