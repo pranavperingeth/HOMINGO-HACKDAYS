@@ -1,0 +1,397 @@
+"""Comprehensive unit and integration tests for P1 Bot Core."""
+import base64
+from datetime import datetime, timedelta, timezone
+import hashlib
+import hmac
+import json
+from pathlib import Path
+import shutil
+import sys
+import tempfile
+import unittest
+from unittest.mock import MagicMock, patch
+from urllib.parse import urlencode
+
+REPO_ROOT = Path(__file__).resolve().parent.parent.parent
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from p1_bot_core.app import create_app
+from p1_bot_core.config import Settings
+from p1_bot_core.formatting import build_meta_message_payload, format_buttons_as_text, normalize_button_selection
+from p1_bot_core.media import MediaStore
+from p1_bot_core.models import QuickReplyButton
+from p1_bot_core.providers import MetaCloudProvider, MockWhatsAppProvider, TwilioWhatsAppProvider
+from p1_bot_core.reliability import PermanentError, mask_phone, normalize_phone
+from p1_bot_core.session_store import SessionStore
+
+SAMPLES_DIR = REPO_ROOT / "p3_documents" / "samples"
+
+
+class TestReliabilityAndFormatting(unittest.TestCase):
+    def test_phone_normalization_and_masking(self):
+        self.assertEqual(normalize_phone("whatsapp:+91 98765-43210"), "+919876543210")
+        self.assertEqual(normalize_phone("919876543210"), "+919876543210")
+        self.assertEqual(mask_phone("+919876543210"), "+91****3210")
+        self.assertEqual(mask_phone("12345"), "***")
+
+    def test_meta_interactive_button_and_list_payloads(self):
+        btns3 = [QuickReplyButton(id=f"id{i}", title=f"Option {i} very long label") for i in range(1, 4)]
+        p_btn = build_meta_message_payload("919876543210", "Pick one:", btns3)
+        self.assertEqual(p_btn["type"], "interactive")
+        self.assertEqual(p_btn["interactive"]["type"], "button")
+        self.assertEqual(len(p_btn["interactive"]["action"]["buttons"]), 3)
+        self.assertLessEqual(len(p_btn["interactive"]["action"]["buttons"][0]["reply"]["title"]), 20)
+
+        btns5 = [QuickReplyButton(id=f"id{i}", title=f"Opt {i}") for i in range(1, 6)]
+        p_list = build_meta_message_payload("919876543210", "Pick one:", btns5)
+        self.assertEqual(p_list["interactive"]["type"], "list")
+        self.assertEqual(len(p_list["interactive"]["action"]["sections"][0]["rows"]), 5)
+
+    def test_twilio_text_buttons_and_selection_resolution(self):
+        btns = [QuickReplyButton(id="SCH-MERIT", title="Merit Scholarship"), QuickReplyButton(id="SCH-GIRL", title="Girl Child")]
+        rendered = format_buttons_as_text("Choose:", btns)
+        self.assertIn("1. *Merit Scholarship*", rendered)
+        last = [b.to_dict() for b in btns]
+        self.assertEqual(normalize_button_selection("1", last), "SCH-MERIT")
+        self.assertEqual(normalize_button_selection("girl child", last), "SCH-GIRL")
+        self.assertIsNone(normalize_button_selection("99", last))
+
+
+class TestSessionStoreAndMedia(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.db_path = str(Path(self.tmp) / "test.db")
+        self.media_dir = str(Path(self.tmp) / "media")
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_session_persistence_and_dedup(self):
+        store = SessionStore(self.db_path)
+        s = store.get_or_create("whatsapp:+919876543210")
+        s.stage = "collecting_documents"
+        s.scheme_id = "SCH-PENSION"
+        s.application_id = "APP-123"
+        s.doc_context = {"verified": {"aadhaar_id": {"name": "Gopalan Nair"}}}
+        store.save(s)
+        store.close()
+
+        reopened = SessionStore(self.db_path)
+        loaded = reopened.get("+919876543210")
+        self.assertIsNotNone(loaded)
+        self.assertEqual(loaded.scheme_id, "SCH-PENSION")
+        self.assertEqual(loaded.doc_context["verified"]["aadhaar_id"]["name"], "Gopalan Nair")
+        self.assertEqual(reopened.find_phone_by_application("APP-123"), "+919876543210")
+        self.assertTrue(reopened.claim_event("meta", "msg-1"))
+        self.assertFalse(reopened.claim_event("meta", "msg-1"))
+        reopened.close()
+
+    def test_media_store_saves_and_enforces_limit(self):
+        ms = MediaStore(self.media_dir, max_bytes=1024)
+        att = ms.save_bytes(phone="+919876543210", message_id="m1", data=b"PNGDATA", mime_type="image/png")
+        self.assertTrue(Path(att.local_path).exists())
+        self.assertTrue(att.local_path.endswith(".png"))
+        with self.assertRaises(PermanentError):
+            ms.save_bytes(phone="+919876543210", message_id="m2", data=b"x" * 2048, mime_type="image/png")
+
+
+class TestTwilioAndMetaProviders(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.media_store = MediaStore(str(Path(self.tmp) / "media"))
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_twilio_signature_parse_and_retry_download(self):
+        cfg = Settings(
+            provider="twilio",
+            twilio_account_sid="AC123",
+            twilio_auth_token="secret-token",
+            twilio_verify_signature=True,
+            retry_max_attempts=2,
+            retry_base_delay_seconds=0.01,
+        )
+        p = TwilioWhatsAppProvider(cfg)
+        url = "https://example.com/webhook/twilio"
+        params = {"Body": "hi", "From": "whatsapp:+919876543210", "MessageSid": "SM111", "NumMedia": "1",
+                  "MediaUrl0": "https://api.twilio.com/media/1", "MediaContentType0": "image/jpeg"}
+        raw_body = urlencode(params).encode("utf-8")
+        signed = url + "".join(f"{k}{params[k]}" for k in sorted(params))
+        sig = base64.b64encode(hmac.new(b"secret-token", signed.encode("utf-8"), hashlib.sha1).digest()).decode("utf-8")
+
+        ok, _, code = p.verify_webhook(method="POST", headers={"X-Twilio-Signature": sig}, args={}, raw_body=raw_body, url=url)
+        self.assertTrue(ok)
+        self.assertEqual(code, 200)
+
+        ok_bad, _, code_bad = p.verify_webhook(method="POST", headers={"X-Twilio-Signature": "wrong"}, args={}, raw_body=raw_body, url=url)
+        self.assertFalse(ok_bad)
+        self.assertEqual(code_bad, 403)
+
+        msgs = p.parse_webhook(form_data=params, json_data=None)
+        self.assertEqual(len(msgs), 1)
+        self.assertEqual(msgs[0].msg_type, "image")
+
+        fail_resp = MagicMock(status_code=503, text="busy")
+        good_resp = MagicMock(status_code=200, content=b"JPEG_BYTES", headers={"Content-Type": "image/jpeg"})
+        with patch("p1_bot_core.providers.requests.get", side_effect=[fail_resp, good_resp]) as m_get:
+            downloaded = p.download_media(msgs[0].media, self.media_store, msgs[0].phone, msgs[0].message_id)
+            self.assertEqual(m_get.call_count, 2)
+            self.assertTrue(Path(downloaded.local_path).exists())
+
+    def test_meta_challenge_signature_parse_and_two_step_download(self):
+        cfg = Settings(
+            provider="meta",
+            meta_access_token="tok",
+            meta_phone_number_id="1001",
+            meta_verify_token="verify-me",
+            meta_app_secret="app-sec",
+            retry_max_attempts=2,
+            retry_base_delay_seconds=0.01,
+        )
+        p = MetaCloudProvider(cfg)
+        ok, challenge, code = p.verify_webhook(
+            method="GET", headers={}, args={"hub.mode": "subscribe", "hub.verify_token": "verify-me", "hub.challenge": "999"},
+            raw_body=b"", url=""
+        )
+        self.assertTrue(ok)
+        self.assertEqual(challenge, "999")
+        self.assertEqual(code, 200)
+
+        payload = {
+            "entry": [{
+                "changes": [{
+                    "value": {
+                        "messages": [
+                            {"id": "wamid.1", "from": "919876543210", "type": "interactive",
+                             "interactive": {"type": "button_reply", "button_reply": {"id": "SCH-MERIT", "title": "Merit"}}},
+                            {"id": "wamid.2", "from": "919876543210", "type": "image",
+                             "image": {"id": "media-99", "mime_type": "image/png"}},
+                        ]
+                    }
+                }]
+            }]
+        }
+        raw = json.dumps(payload).encode("utf-8")
+        sig = "sha256=" + hmac.new(b"app-sec", raw, hashlib.sha256).hexdigest()
+        ok_post, _, _ = p.verify_webhook(method="POST", headers={"X-Hub-Signature-256": sig}, args={}, raw_body=raw, url="")
+        self.assertTrue(ok_post)
+
+        msgs = p.parse_webhook(form_data={}, json_data=payload)
+        self.assertEqual(len(msgs), 2)
+        self.assertEqual(msgs[0].button_id, "SCH-MERIT")
+        self.assertEqual(msgs[1].media.media_id, "media-99")
+
+        lookup_resp = MagicMock(status_code=200)
+        lookup_resp.json.return_value = {"url": "https://lookaside.fbsbx.com/file/1", "mime_type": "image/png"}
+        bin_resp = MagicMock(status_code=200, content=b"PNG_DATA")
+        with patch("p1_bot_core.providers.requests.get", side_effect=[lookup_resp, bin_resp]):
+            saved = p.download_media(msgs[1].media, self.media_store, msgs[1].phone, msgs[1].message_id)
+            self.assertEqual(Path(saved.local_path).read_bytes(), b"PNG_DATA")
+
+
+class TestEndToEndBotRouterAndPhase2(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.cfg = Settings(
+            provider="mock",
+            db_path=str(Path(self.tmp) / "bot.db"),
+            media_dir=str(Path(self.tmp) / "media"),
+            internal_webhook_secret="p4-secret",
+            idle_reminder_seconds=60,
+            max_reminders=2,
+            retry_max_attempts=2,
+            retry_base_delay_seconds=0.01,
+        )
+        self.app = create_app(settings=self.cfg)
+        self.client = self.app.test_client()
+        self.p1 = self.app.extensions["p1"]
+        self.provider: MockWhatsAppProvider = self.p1["provider"]
+
+    def tearDown(self):
+        self.p1["store"].close()
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _post_mock(self, payload: dict):
+        resp = self.client.post("/webhook/mock", json=payload)
+        self.assertEqual(resp.status_code, 200)
+        return resp.get_json()
+
+    def test_full_pension_flow_and_proactive_p4_status_and_dedup(self):
+        phone = "+919876543210"
+        # 1. Citizen says hi
+        r1 = self._post_mock({"message_id": "m1", "phone": phone, "type": "text", "text": "Hi"})
+        self.assertEqual(r1["results"][0]["stage"], "selecting_scheme")
+        self.assertEqual(len(r1["outbox"][0]["buttons"]), 3)
+
+        # Duplicate message ignored
+        r_dup = self._post_mock({"message_id": "m1", "phone": phone, "type": "text", "text": "Hi"})
+        self.assertEqual(r_dup["results"][0]["status"], "duplicate")
+        self.assertEqual(len(self.provider.outbox), 1)
+
+        # 2. Citizen picks option 3 (Senior Pension) via numeric reply
+        r2 = self._post_mock({"message_id": "m2", "phone": phone, "type": "text", "text": "3"})
+        self.assertEqual(r2["results"][0]["stage"], "collecting_documents")
+        self.assertIn("Aadhaar-style ID", r2["outbox"][0]["text"])
+
+        # 3. Citizen uploads 3 clean senior docs
+        for idx, fname in enumerate(["senior_aadhaar_id.png", "senior_income_cert.png", "senior_passbook.png"], start=3):
+            res = self._post_mock({
+                "message_id": f"m{idx}",
+                "phone": phone,
+                "type": "image",
+                "local_path": str(SAMPLES_DIR / fname),
+                "mime_type": "image/png",
+            })
+        self.assertEqual(res["results"][0]["stage"], "submitted")
+        self.assertIn("Application submitted!", res["outbox"][0]["text"])
+
+        sess = self.p1["store"].get(phone)
+        app_id = sess.application_id
+        self.assertTrue(app_id.startswith("APP-2026-"))
+
+        # 4. P4 triggers proactive status update WITHOUT passing phone (resolved via application_id!)
+        # Unauthorized without secret
+        unauth = self.client.post("/events/status-update", json={"application_id": app_id, "new_status": "under_review"})
+        self.assertEqual(unauth.status_code, 401)
+
+        ev = self.client.post(
+            "/events/status-update",
+            headers={"X-Webhook-Secret": "p4-secret"},
+            json={
+                "event_id": "evt-100",
+                "application_id": app_id,
+                "scheme_id": "SCH-PENSION",
+                "old_status": "submitted",
+                "new_status": "under_review",
+                "other_eligible_schemes": ["SCH-GIRL"],
+                "lang": "en",
+            },
+        )
+        self.assertEqual(ev.status_code, 200)
+        self.assertEqual(ev.get_json()["status"], "sent")
+        last_msg = self.provider.outbox[-1]["text"]
+        self.assertIn("Under Review", last_msg)
+        self.assertIn("Girl Child Higher Education Support", last_msg)
+
+        # Duplicate event_id is deduplicated
+        ev_dup = self.client.post(
+            "/events/status-update",
+            headers={"X-Webhook-Secret": "p4-secret"},
+            json={"event_id": "evt-100", "application_id": app_id, "new_status": "under_review"},
+        )
+        self.assertEqual(ev_dup.get_json()["status"], "duplicate")
+
+    def test_confirmation_flow_unsupported_media_and_inactivity_resume(self):
+        phone = "+919000000001"
+        self._post_mock({"message_id": "c1", "phone": phone, "type": "text", "text": "SCH-MERIT"})
+        self._post_mock({
+            "message_id": "c2", "phone": phone, "type": "image",
+            "local_path": str(SAMPLES_DIR / "student_aadhaar_id.png"), "mime_type": "image/png",
+        })
+        self._post_mock({
+            "message_id": "c3", "phone": phone, "type": "image",
+            "local_path": str(SAMPLES_DIR / "student_income_cert.png"), "mime_type": "image/png",
+        })
+        # Upload marksheet with name typo -> needs_confirmation
+        r_conf = self._post_mock({
+            "message_id": "c4", "phone": phone, "type": "image",
+            "local_path": str(SAMPLES_DIR / "bad_marksheet_name_typo.png"), "mime_type": "image/png",
+        })
+        self.assertEqual(r_conf["results"][0]["stage"], "awaiting_confirmation")
+        self.assertEqual([b["id"] for b in r_conf["outbox"][0]["buttons"]], ["CONFIRM_YES", "CONFIRM_NO"])
+
+        # Citizen replies "1" -> CONFIRM_YES -> advances to bonafide_certificate
+        r_yes = self._post_mock({"message_id": "c5", "phone": phone, "type": "text", "text": "1"})
+        self.assertEqual(r_yes["results"][0]["stage"], "collecting_documents")
+        self.assertIn("bonafide", r_yes["outbox"][0]["text"].lower())
+
+        # Unsupported media type handled gracefully
+        r_unsup = self._post_mock({"message_id": "c6", "phone": phone, "type": "unsupported"})
+        self.assertEqual(r_unsup["results"][0]["status"], "unsupported")
+
+        # Citizen goes silent mid-flow -> backdate last_user_msg_at and run reminder
+        sess = self.p1["store"].get(phone)
+        sess.last_user_msg_at = (datetime.now(timezone.utc) - timedelta(seconds=120)).isoformat()
+        self.p1["store"].save(sess)
+
+        rem = self.client.post("/admin/run-reminders", headers={"X-Webhook-Secret": "p4-secret"})
+        self.assertEqual(rem.status_code, 200)
+        reminded = rem.get_json()["reminded"]
+        self.assertEqual(len(reminded), 1)
+        self.assertIn("Resume", [b["title"] for b in self.provider.outbox[-1]["buttons"]])
+
+        # Citizen taps "1" (Resume) -> resumes right on bonafide_certificate!
+        r_res = self._post_mock({"message_id": "c7", "phone": phone, "type": "text", "text": "1"})
+        self.assertIn("Welcome back!", r_res["outbox"][0]["text"])
+        self.assertIn("bonafide", r_res["outbox"][0]["text"].lower())
+
+    def test_p2_http_bridge_and_error_fallback(self):
+        cfg = Settings(
+            provider="mock",
+            db_path=str(Path(self.tmp) / "p2http.db"),
+            media_dir=str(Path(self.tmp) / "media2"),
+            p2_agent_url="http://p2.local:5002",
+            retry_max_attempts=2,
+            retry_base_delay_seconds=0.01,
+        )
+        app2 = create_app(settings=cfg)
+        c2 = app2.test_client()
+        try:
+            mock_resp = MagicMock(status_code=200)
+            mock_resp.json.return_value = {
+                "text": "Hello from P2!",
+                "buttons": [{"id": "OK", "title": "Okay"}],
+                "session_updates": {"stage": "eligibility_check"},
+            }
+            with patch("p1_bot_core.agent_bridge.requests.post", return_value=mock_resp) as m_post:
+                resp = c2.post("/webhook/mock", json={"message_id": "p2-1", "phone": "+919999988888", "type": "text", "text": "hi"})
+                self.assertEqual(resp.status_code, 200)
+                self.assertEqual(m_post.call_count, 1)
+                self.assertEqual(resp.get_json()["outbox"][0]["text"], "Hello from P2!")
+
+            # If P2 raises permanently, P1 sends friendly fallback instead of crashing
+            with patch("p1_bot_core.agent_bridge.requests.post", side_effect=RuntimeError("boom")):
+                resp_err = c2.post("/webhook/mock", json={"message_id": "p2-2", "phone": "+919999988888", "type": "text", "text": "hi"})
+                self.assertEqual(resp_err.status_code, 200)
+                self.assertEqual(resp_err.get_json()["results"][0]["status"], "agent_error")
+                self.assertIn("something went wrong", resp_err.get_json()["outbox"][0]["text"])
+        finally:
+            app2.extensions["p1"]["store"].close()
+
+    def test_flask_health_and_provider_webhooks(self):
+        h = self.client.get("/health")
+        self.assertEqual(h.status_code, 200)
+        self.assertEqual(h.get_json()["provider"], "mock")
+
+        tw = self.client.post(
+            "/webhook/twilio",
+            data={"MessageSid": "SM999", "From": "whatsapp:+919111122222", "Body": "hi", "NumMedia": "0"},
+        )
+        self.assertEqual(tw.status_code, 200)
+        self.assertIn("<Response></Response>", tw.get_data(as_text=True))
+        self.assertEqual(self.provider.outbox[-1]["to"], "+919111122222")
+
+        meta_get = self.client.get("/webhook/meta?hub.mode=subscribe&hub.verify_token=homingo-verify-token&hub.challenge=abc123")
+        self.assertEqual(meta_get.status_code, 200)
+        self.assertEqual(meta_get.get_data(as_text=True), "abc123")
+
+        meta_post = self.client.post(
+            "/webhook/meta",
+            json={
+                "entry": [{
+                    "changes": [{
+                        "value": {
+                            "messages": [{"id": "wamid.888", "from": "919111133333", "type": "text", "text": {"body": "SCH-GIRL"}}]
+                        }
+                    }]
+                }]
+            },
+        )
+        self.assertEqual(meta_post.status_code, 200)
+        self.assertEqual(meta_post.get_json()["results"][0]["stage"], "collecting_documents")
+
+
+if __name__ == "__main__":
+    unittest.main()

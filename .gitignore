@@ -2,3 +2,7 @@ venv/
 __pycache__/
 *.pyc
 .env
+*.db
+*.sqlite*
+p1_bot_core/data/
+p1_bot_core/media_store/

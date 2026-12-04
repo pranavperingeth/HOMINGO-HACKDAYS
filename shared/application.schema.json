@@ -1,0 +1,135 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://homingo-hackdays.local/schemas/application.schema.json",
+  "title": "CitizenSchemeApplication",
+  "description": "Shared Step 0 JSON schema for a citizen government scheme application across P1, P2, P3, and P4.",
+  "type": "object",
+  "required": [
+    "application_id",
+    "scheme_id",
+    "phone",
+    "status",
+    "applicant_details",
+    "extracted_fields",
+    "documents",
+    "check_results",
+    "created_at",
+    "updated_at"
+  ],
+  "properties": {
+    "application_id": {
+      "type": "string",
+      "description": "Unique application identifier, e.g. APP-2026-0001"
+    },
+    "scheme_id": {
+      "type": "string",
+      "enum": ["SCH-MERIT", "SCH-GIRL", "SCH-PENSION"]
+    },
+    "phone": {
+      "type": "string",
+      "description": "Citizen phone number in E.164 format, e.g. +919876543210"
+    },
+    "language": {
+      "type": "string",
+      "enum": ["en", "ml"],
+      "default": "en"
+    },
+    "status": {
+      "type": "string",
+      "enum": ["draft", "submitted", "under_review", "query_raised", "approved", "rejected"]
+    },
+    "applicant_details": {
+      "type": "object",
+      "properties": {
+        "name": { "type": ["string", "null"] },
+        "dob": { "type": ["string", "null"], "format": "date" },
+        "age": { "type": ["integer", "null"] },
+        "gender": { "type": ["string", "null"] },
+        "state": { "type": ["string", "null"] },
+        "annual_income": { "type": ["integer", "null"] },
+        "marks_percentage": { "type": ["number", "null"] },
+        "course": { "type": ["string", "null"] },
+        "institution": { "type": ["string", "null"] }
+      },
+      "additionalProperties": true
+    },
+    "extracted_fields": {
+      "type": "object",
+      "description": "Verified document fields keyed by doc_type (matches P3 context['verified']).",
+      "additionalProperties": {
+        "type": "object"
+      }
+    },
+    "documents": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["doc_type", "status"],
+        "properties": {
+          "doc_type": {
+            "type": "string",
+            "enum": [
+              "aadhaar_id",
+              "income_certificate",
+              "marksheet",
+              "bonafide_certificate",
+              "bank_passbook"
+            ]
+          },
+          "status": {
+            "type": "string",
+            "enum": ["ok", "needs_fix", "needs_confirmation", "digilocker_consented"]
+          },
+          "source": {
+            "type": "string",
+            "enum": ["upload", "digilocker_mock"],
+            "default": "upload"
+          },
+          "local_path": { "type": ["string", "null"] },
+          "fields": { "type": "object" },
+          "confidence": { "type": "object" },
+          "issues": {
+            "type": "array",
+            "items": { "type": "object" }
+          }
+        }
+      }
+    },
+    "check_results": {
+      "type": "object",
+      "properties": {
+        "eligible": { "type": ["boolean", "null"] },
+        "reasons": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "rule_results": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["rule_id", "passed", "reason"],
+            "properties": {
+              "rule_id": { "type": "string" },
+              "passed": { "type": "boolean" },
+              "reason": { "type": "string" },
+              "discretion_needed": { "type": "boolean", "default": false }
+            }
+          }
+        },
+        "other_eligible_schemes": {
+          "type": "array",
+          "items": { "type": "string" }
+        }
+      }
+    },
+    "consent": {
+      "type": "object",
+      "properties": {
+        "accepted": { "type": "boolean" },
+        "timestamp": { "type": ["string", "null"], "format": "date-time" }
+      }
+    },
+    "created_at": { "type": "string", "format": "date-time" },
+    "updated_at": { "type": "string", "format": "date-time" }
+  }
+}
