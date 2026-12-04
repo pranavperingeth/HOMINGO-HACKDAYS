@@ -10,23 +10,19 @@ from flask import Flask, jsonify, request
 
 from p1_bot_core.config import REPO_ROOT, SCHEME_NAMES
 from p1_bot_core.models import CitizenSession, IncomingMessage
+from p2_conversation.messages import render_button, render_buttons, render_message
 from p2_conversation import tools as p4_tool_module
 from p2_conversation.tools import P4Tools, ToolUnavailable
 
 PayloadHandler = Callable[[dict[str, Any]], dict[str, Any]]
 
-SCHEME_BUTTONS = [
-    {"id": "SCH-MERIT", "title": "Merit Scholarship"},
-    {"id": "SCH-GIRL", "title": "Girl Child Support"},
-    {"id": "SCH-PENSION", "title": "Senior Pension"},
-]
 COMMON_QUESTIONS = [
-    ("name", "What is the applicant's full name?"),
-    ("dob", "What is the applicant's date of birth? Please use DD/MM/YYYY."),
-    ("state", "Which state does the applicant live in?"),
-    ("annual_income", "What is the household's annual income in rupees?"),
+    ("name", "NAME_QUESTION"),
+    ("dob", "DOB_QUESTION"),
+    ("state", "STATE_QUESTION"),
+    ("annual_income", "INCOME_QUESTION"),
 ]
-MARKS_QUESTION = ("marks_percentage", "What percentage did the applicant score?")
+MARKS_QUESTION = ("marks_percentage", "MARKS_QUESTION")
 
 
 def _load_p3_api():
@@ -55,17 +51,17 @@ def _scheme_from_message(message: dict[str, Any]) -> str | None:
     return None
 
 
-def _questions_for(scheme_id: str) -> list[tuple[str, str]]:
+def _questions_for(scheme_id: str, lang: str) -> list[tuple[str, str]]:
     questions = list(COMMON_QUESTIONS)
     if scheme_id in ("SCH-MERIT", "SCH-GIRL"):
         questions.append(MARKS_QUESTION)
-    return questions
+    return [(field, render_message(code, lang)) for field, code in questions]
 
 
-def _parse_answer(field: str, text: str) -> tuple[Any, str | None]:
+def _parse_answer(field: str, text: str, lang: str) -> tuple[Any, str | None]:
     answer = text.strip()
     if not answer:
-        return None, "Please provide an answer."
+        return None, render_message("ANSWER_REQUIRED", lang)
     if field in ("name", "state"):
         return answer, None
     if field == "dob":
@@ -73,54 +69,55 @@ def _parse_answer(field: str, text: str) -> tuple[Any, str | None]:
             try:
                 parsed = datetime.strptime(answer, fmt).date()
                 if parsed > date.today():
-                    return None, "That date is in the future. Please check it."
+                    return None, render_message("DOB_FUTURE", lang)
                 return parsed.isoformat(), None
             except ValueError:
                 continue
-        return None, "I couldn't read that date. Please use DD/MM/YYYY."
+        return None, render_message("DOB_INVALID", lang)
     if field == "annual_income":
         normalized = re.sub(r"(?i)rs\.?|₹|[, ]", "", answer)
         if normalized.isdigit():
             return int(normalized), None
-        return None, "Please enter the annual amount as a number of rupees."
+        return None, render_message("INCOME_INVALID", lang)
     if field == "marks_percentage":
         normalized = answer.removesuffix("%").strip()
         try:
             percentage = float(normalized)
         except ValueError:
-            return None, "Please enter the percentage as a number from 0 to 100."
+            return None, render_message("MARKS_INVALID", lang)
         if 0 <= percentage <= 100:
             return percentage, None
-        return None, "The percentage must be between 0 and 100."
+        return None, render_message("MARKS_OUT_OF_RANGE", lang)
     raise ValueError(f"Unknown eligibility field: {field}")
 
 
-def _document_prompt(p3: Any, scheme_id: str, doc_type: str) -> str:
+def _document_prompt(p3: Any, scheme_id: str, doc_type: str, lang: str) -> str:
     labels = {item["doc_type"]: item["label"] for item in p3.required_documents(scheme_id)}
-    return f"Please send a clear photo of your *{labels[doc_type]}*."
+    return render_message("DOCUMENT_PROMPT", lang, label=labels[doc_type])
 
 
 def _start_document_check(
     p3: Any,
     scheme_id: str,
     context: dict[str, Any],
+    lang: str,
     *,
     eligibility_approved: bool = False,
     prefix: str = "",
 ) -> dict[str, Any]:
-    check = p3.check_scheme_documents(scheme_id, context, lang="en")
+    check = p3.check_scheme_documents(scheme_id, context, lang=lang)
     missing = check["missing"]
     if not missing:
         return {
             "text": (
                 f"{prefix}{check['citizen_message']}\n"
                 + (
-                    "Your documents are verified. Choose Submit application to send them to the department."
+                    render_message("DOCS_VERIFIED_SUBMIT", lang)
                     if eligibility_approved
-                    else "This checks document readiness only; it does not determine eligibility or submit an application."
+                    else render_message("DOCS_ONLY_COMPLETE", lang)
                 )
             ),
-            "buttons": [{"id": "SUBMIT_APPLICATION", "title": "Submit application"}] if eligibility_approved else [],
+            "buttons": [render_button("SUBMIT_APPLICATION", "SUBMIT", lang)] if eligibility_approved else [],
             "session_updates": {
                 "stage": "eligible_documents_verified" if eligibility_approved else "documents_verified",
                 "pending_doc_type": None,
@@ -131,11 +128,11 @@ def _start_document_check(
         "text": (
             f"{prefix}{check['citizen_message']}\n"
             + (
-                "The official rules check passed. "
+                render_message("DOCS_RULES_PASSED", lang)
                 if eligibility_approved
-                else "This checks document readiness only; it does not determine eligibility.\n"
+                else render_message("DOCS_ONLY_NOTICE", lang)
             )
-            + _document_prompt(p3, scheme_id, doc_type)
+            + _document_prompt(p3, scheme_id, doc_type, lang)
         ),
         "session_updates": {
             "stage": "eligible_collecting_documents" if eligibility_approved else "collecting_documents",
@@ -149,15 +146,16 @@ def _check_eligibility(
     scheme_id: str,
     details: dict[str, Any],
     context: dict[str, Any],
+    lang: str,
 ) -> dict[str, Any]:
     try:
         result = _run_eligibility_check(p4_tools, scheme_id, details)
     except ToolUnavailable:
         return {
-            "text": "The official eligibility check is unavailable. No decision has been made.",
+            "text": render_message("ELIGIBILITY_UNAVAILABLE", lang),
             "buttons": [
-                {"id": "CHECK_ELIGIBILITY", "title": "Check eligibility"},
-                {"id": "CONTINUE_DOCS", "title": "Check documents"},
+                render_button("CHECK_ELIGIBILITY", "CHECK_ELIGIBILITY", lang),
+                render_button("CONTINUE_DOCS", "CHECK_DOCUMENTS", lang),
             ],
             "session_updates": {"stage": "eligibility_ready"},
         }
@@ -169,24 +167,25 @@ def _check_eligibility(
 
     reason_text = "\n".join(f"- {reason}" for reason in reasons)
     if eligible is True:
-        prefix = "The official rules service says you are eligible.\n"
+        prefix = render_message("ELIGIBLE", lang) + "\n"
         if reason_text:
             prefix += f"{reason_text}\n"
         return _start_document_check(
             _load_p3_api(),
             scheme_id,
             context,
+            lang,
             eligibility_approved=True,
             prefix=prefix,
         )
     if eligible is False:
         return {
-            "text": "The official rules service says you are not eligible for this scheme."
+            "text": render_message("INELIGIBLE", lang)
             + (f"\n{reason_text}" if reason_text else ""),
             "session_updates": {"stage": "ineligible"},
         }
     return {
-        "text": "The official rules service could not determine eligibility."
+        "text": render_message("ELIGIBILITY_UNKNOWN", lang)
         + (f"\n{reason_text}" if reason_text else ""),
         "session_updates": {"stage": "eligibility_review"},
     }
@@ -216,11 +215,12 @@ def _submit_application(
     payload: dict[str, Any],
     scheme_id: str,
     context: dict[str, Any],
+    lang: str,
 ) -> dict[str, Any]:
     p3 = _load_p3_api()
-    check = p3.check_scheme_documents(scheme_id, context, lang="en")
+    check = p3.check_scheme_documents(scheme_id, context, lang=lang)
     if not check["complete"]:
-        return _start_document_check(p3, scheme_id, context, eligibility_approved=True)
+        return _start_document_check(p3, scheme_id, context, lang, eligibility_approved=True)
 
     try:
         eligibility_result = _run_eligibility_check(
@@ -230,8 +230,8 @@ def _submit_application(
         )
     except ToolUnavailable:
         return {
-            "text": "The official eligibility check is unavailable. Your application has not been submitted.",
-            "buttons": [{"id": "SUBMIT_APPLICATION", "title": "Try again"}],
+            "text": render_message("ELIGIBILITY_UNAVAILABLE_SUBMIT", lang),
+            "buttons": [render_button("SUBMIT_APPLICATION", "RETRY", lang)],
             "session_updates": {"stage": "eligible_documents_verified"},
         }
 
@@ -240,12 +240,12 @@ def _submit_application(
         reasons = "\n".join(f"- {reason}" for reason in eligibility_result.get("reasons") or [])
         if eligible is False:
             return {
-                "text": "The official rules service says you are not eligible for this scheme."
+                "text": render_message("INELIGIBLE", lang)
                 + (f"\n{reasons}" if reasons else ""),
                 "session_updates": {"stage": "ineligible"},
             }
         return {
-            "text": "The official rules service could not determine eligibility."
+            "text": render_message("ELIGIBILITY_UNKNOWN", lang)
             + (f"\n{reasons}" if reasons else ""),
             "session_updates": {"stage": "eligibility_review"},
         }
@@ -253,7 +253,7 @@ def _submit_application(
     application = {
         "scheme_id": scheme_id,
         "phone": payload["phone"],
-        "language": payload["session"].get("language") or "en",
+        "language": lang,
         "applicant_details": payload["session"].get("applicant_details") or {},
         "extracted_fields": context.get("verified") or {},
         "documents": [
@@ -266,8 +266,8 @@ def _submit_application(
         result = p4_tools.submit_application(application)
     except ToolUnavailable:
         return {
-            "text": "The department submission service is unavailable. Your application has not been submitted.",
-            "buttons": [{"id": "SUBMIT_APPLICATION", "title": "Retry submission"}],
+            "text": render_message("SUBMISSION_UNAVAILABLE", lang),
+            "buttons": [render_button("SUBMIT_APPLICATION", "RETRY_SUBMISSION", lang)],
             "session_updates": {"stage": "eligible_documents_verified"},
         }
 
@@ -278,8 +278,8 @@ def _submit_application(
         raise ValueError("P4 submission result must include a non-empty application_id")
     application_id = application_id.strip()
     return {
-        "text": f"Your application was submitted. Reference ID: {application_id}.",
-        "buttons": [{"id": "CHECK_STATUS", "title": "Check status"}],
+        "text": render_message("SUBMITTED", lang, application_id=application_id),
+        "buttons": [render_button("CHECK_STATUS", "STATUS", lang)],
         "session_updates": {
             "stage": "submitted",
             "application_id": application_id,
@@ -287,13 +287,13 @@ def _submit_application(
     }
 
 
-def _get_application_status(p4_tools: P4Tools, application_id: str) -> dict[str, Any]:
+def _get_application_status(p4_tools: P4Tools, application_id: str, lang: str) -> dict[str, Any]:
     try:
         result = p4_tools.get_status(application_id)
     except ToolUnavailable:
         return {
-            "text": "The department status service is unavailable. Please try again later.",
-            "buttons": [{"id": "CHECK_STATUS", "title": "Check status"}],
+            "text": render_message("STATUS_UNAVAILABLE", lang),
+            "buttons": [render_button("CHECK_STATUS", "STATUS", lang)],
             "session_updates": {"stage": "submitted"},
         }
 
@@ -305,12 +305,12 @@ def _get_application_status(p4_tools: P4Tools, application_id: str) -> dict[str,
         raise ValueError("P4 status result must include a non-empty status")
     if reason is not None and not isinstance(reason, str):
         raise ValueError("P4 status reason must be a string")
-    text = f"Your application status is: {status}."
+    text = render_message("STATUS", lang, status=status)
     if reason:
-        text += f"\nDepartment note: {reason}"
+        text += "\n" + render_message("STATUS_REASON", lang, reason=reason)
     return {
         "text": text,
-        "buttons": [{"id": "CHECK_STATUS", "title": "Check status"}],
+        "buttons": [render_button("CHECK_STATUS", "STATUS", lang)],
         "session_updates": {"stage": "submitted"},
     }
 
@@ -320,17 +320,21 @@ def _handle_document_result(
     result: dict[str, Any],
     scheme_id: str,
     context: dict[str, Any],
+    lang: str,
     *,
     eligible: bool,
 ) -> dict[str, Any]:
     if result["status"] == "ok":
         updated_context = p3.add_to_context(dict(context), result)
-        next_check = p3.check_scheme_documents(scheme_id, updated_context, lang="en")
+        next_check = p3.check_scheme_documents(scheme_id, updated_context, lang=lang)
         if next_check["complete"]:
             if eligible:
                 return {
-                    "text": f"{result['citizen_message']}\n{next_check['citizen_message']}\nAll required checks are complete.",
-                    "buttons": [{"id": "SUBMIT_APPLICATION", "title": "Submit application"}],
+                    "text": (
+                        f"{result['citizen_message']}\n{next_check['citizen_message']}\n"
+                        f"{render_message('ALL_CHECKS_COMPLETE', lang)}"
+                    ),
+                    "buttons": [render_button("SUBMIT_APPLICATION", "SUBMIT", lang)],
                     "session_updates": {
                         "stage": "eligible_documents_verified",
                         "doc_context": updated_context,
@@ -341,7 +345,7 @@ def _handle_document_result(
             return {
                 "text": (
                     f"{result['citizen_message']}\n{next_check['citizen_message']}\n"
-                    "Eligibility has not been decided, and no application has been submitted."
+                    f"{render_message('DOCS_COMPLETE_NOT_ELIGIBLE', lang)}"
                 ),
                 "session_updates": {
                     "stage": "documents_verified",
@@ -353,7 +357,7 @@ def _handle_document_result(
 
         next_doc = next_check["missing"][0]
         return {
-            "text": f"{result['citizen_message']}\n{_document_prompt(p3, scheme_id, next_doc)}",
+            "text": f"{result['citizen_message']}\n{_document_prompt(p3, scheme_id, next_doc, lang)}",
             "buttons": [],
             "session_updates": {
                 "stage": "eligible_collecting_documents" if eligible else "collecting_documents",
@@ -367,8 +371,8 @@ def _handle_document_result(
         return {
             "text": result["citizen_message"],
             "buttons": [
-                {"id": "CONFIRM_YES", "title": "Yes"},
-                {"id": "CONFIRM_NO", "title": "No, retake"},
+                render_button("CONFIRM_YES", "YES", lang),
+                render_button("CONFIRM_NO", "NO_RETAKE", lang),
             ],
             "session_updates": {
                 "stage": "eligible_awaiting_confirmation" if eligible else "awaiting_confirmation",
@@ -389,10 +393,13 @@ def _handle_document_result(
 
 
 def handle_payload(payload: dict[str, Any], p4_tools: P4Tools | None = None) -> dict[str, Any]:
-    """Run the English scheme-selection and eligibility-details conversation."""
+    """Run the scheme-selection and eligibility-details conversation."""
     p4_tools = p4_tools or p4_tool_module.P4_TOOLS
     message = payload["message"]
     session = payload["session"]
+    lang = session.get("language")
+    if not isinstance(lang, str) or not lang:
+        lang = "en"
     text = str(message.get("text") or "")
     stage = session.get("stage", "idle")
     scheme_id = session.get("scheme_id")
@@ -402,14 +409,14 @@ def handle_payload(payload: dict[str, Any], p4_tools: P4Tools | None = None) -> 
         selected = _scheme_from_message(message)
         if not selected:
             return {
-                "text": "Hello! I can help you with these schemes. Please choose one:",
-                "buttons": SCHEME_BUTTONS,
+                "text": render_message("WELCOME", lang),
+                "buttons": render_buttons(lang),
                 "session_updates": {"stage": "selecting_scheme"},
             }
 
-        _, question = _questions_for(selected)[0]
+        _, question = _questions_for(selected, lang)[0]
         return {
-            "text": f"Let's get started with {SCHEME_NAMES[selected]}. {question}",
+            "text": render_message("SCHEME_SELECTED", lang, scheme_name=SCHEME_NAMES[selected], question=question),
             "session_updates": {
                 "stage": "eligibility_check",
                 "scheme_id": selected,
@@ -418,25 +425,22 @@ def handle_payload(payload: dict[str, Any], p4_tools: P4Tools | None = None) -> 
         }
 
     if stage == "eligibility_check" and scheme_id:
-        questions = _questions_for(scheme_id)
+        questions = _questions_for(scheme_id, lang)
         pending = next(((field, prompt) for field, prompt in questions if field not in details), None)
         if pending is None:
             return {
-                "text": (
-                    "I have collected the requested details. Eligibility has not been checked. "
-                    "You can request an official eligibility check or check document readiness separately."
-                ),
+                "text": render_message("DETAILS_COLLECTED", lang),
                 "buttons": [
-                    {"id": "CHECK_ELIGIBILITY", "title": "Check eligibility"},
-                    {"id": "CONTINUE_DOCS", "title": "Check documents"},
+                    render_button("CHECK_ELIGIBILITY", "CHECK_ELIGIBILITY", lang),
+                    render_button("CONTINUE_DOCS", "CHECK_DOCUMENTS", lang),
                 ],
                 "session_updates": {"stage": "eligibility_ready", "applicant_details": details},
             }
 
         field, prompt = pending
-        value, error = _parse_answer(field, text) if message.get("type") == "text" else (
+        value, error = _parse_answer(field, text, lang) if message.get("type") == "text" else (
             None,
-            "Please reply with text so I can record this detail.",
+            render_message("TEXT_ANSWER_REQUIRED", lang),
         )
         if error:
             return {"text": f"{error} {prompt}", "session_updates": {"stage": "eligibility_check"}}
@@ -449,13 +453,10 @@ def handle_payload(payload: dict[str, Any], p4_tools: P4Tools | None = None) -> 
                 "session_updates": {"stage": "eligibility_check", "applicant_details": details},
             }
         return {
-            "text": (
-                "I have collected the requested details. Eligibility has not been checked. "
-                "You can request an official eligibility check or check document readiness separately."
-            ),
+            "text": render_message("DETAILS_COLLECTED", lang),
             "buttons": [
-                {"id": "CHECK_ELIGIBILITY", "title": "Check eligibility"},
-                {"id": "CONTINUE_DOCS", "title": "Check documents"},
+                render_button("CHECK_ELIGIBILITY", "CHECK_ELIGIBILITY", lang),
+                render_button("CONTINUE_DOCS", "CHECK_DOCUMENTS", lang),
             ],
             "session_updates": {"stage": "eligibility_ready", "applicant_details": details},
         }
@@ -463,17 +464,14 @@ def handle_payload(payload: dict[str, Any], p4_tools: P4Tools | None = None) -> 
     if stage == "eligibility_ready" and scheme_id:
         context = session.get("doc_context") or {"verified": {}}
         if message.get("button_id") == "CHECK_ELIGIBILITY" or text.strip().casefold() == "check eligibility":
-            return _check_eligibility(p4_tools, scheme_id, details, context)
+            return _check_eligibility(p4_tools, scheme_id, details, context, lang)
         if message.get("button_id") == "CONTINUE_DOCS" or text.strip().casefold() in ("documents", "check documents"):
-            return _start_document_check(_load_p3_api(), scheme_id, context)
+            return _start_document_check(_load_p3_api(), scheme_id, context, lang)
         return {
-            "text": (
-                "Eligibility has not been checked. You may request a document-readiness check, "
-                "but it does not determine eligibility."
-            ),
+            "text": render_message("ELIGIBILITY_READY", lang),
             "buttons": [
-                {"id": "CHECK_ELIGIBILITY", "title": "Check eligibility"},
-                {"id": "CONTINUE_DOCS", "title": "Check documents"},
+                render_button("CHECK_ELIGIBILITY", "CHECK_ELIGIBILITY", lang),
+                render_button("CONTINUE_DOCS", "CHECK_DOCUMENTS", lang),
             ],
             "session_updates": {"stage": "eligibility_ready"},
         }
@@ -486,29 +484,30 @@ def handle_payload(payload: dict[str, Any], p4_tools: P4Tools | None = None) -> 
         eligible = stage == "eligible_collecting_documents"
         if not media.get("local_path"):
             if not expected_type:
-                return _start_document_check(p3, scheme_id, context, eligibility_approved=eligible)
+                return _start_document_check(p3, scheme_id, context, lang, eligibility_approved=eligible)
             return {
-                "text": _document_prompt(p3, scheme_id, expected_type),
+                "text": _document_prompt(p3, scheme_id, expected_type, lang),
                 "session_updates": {"stage": stage},
             }
 
         if not expected_type:
-            missing = p3.check_scheme_documents(scheme_id, context, lang="en")["missing"]
+            missing = p3.check_scheme_documents(scheme_id, context, lang=lang)["missing"]
             if not missing:
-                return _start_document_check(p3, scheme_id, context, eligibility_approved=eligible)
+                return _start_document_check(p3, scheme_id, context, lang, eligibility_approved=eligible)
             expected_type = missing[0]
         result = p3.validate_document(
             media["local_path"],
             expected_type,
             scheme_id=scheme_id,
             context=context,
-            lang="en",
+            lang=lang,
         )
         return _handle_document_result(
             p3,
             result,
             scheme_id,
             context,
+            lang,
             eligible=eligible,
         )
 
@@ -529,7 +528,10 @@ def handle_payload(payload: dict[str, Any], p4_tools: P4Tools | None = None) -> 
             if not pending_doc_type:
                 raise ValueError("P3 confirmation session is missing pending_doc_type")
             return {
-                "text": f"Okay. Please retake the document.\n{_document_prompt(p3, scheme_id, pending_doc_type)}",
+                "text": (
+                    f"{render_message('RETAKE_DOCUMENT', lang)}\n"
+                    f"{_document_prompt(p3, scheme_id, pending_doc_type, lang)}"
+                ),
                 "session_updates": {
                     "stage": "eligible_collecting_documents" if eligible else "collecting_documents",
                     "pending_validation_result": None,
@@ -542,13 +544,14 @@ def handle_payload(payload: dict[str, Any], p4_tools: P4Tools | None = None) -> 
             field,
             context=session.get("doc_context") or {"verified": {}},
             corrected_value=corrected_value,
-            lang="en",
+            lang=lang,
         )
         return _handle_document_result(
             p3,
             result,
             scheme_id,
             session.get("doc_context") or {"verified": {}},
+            lang,
             eligible=eligible,
         )
 
@@ -559,10 +562,11 @@ def handle_payload(payload: dict[str, Any], p4_tools: P4Tools | None = None) -> 
                 payload,
                 scheme_id,
                 session.get("doc_context") or {"verified": {}},
+                lang,
             )
         return {
-            "text": "Your documents and official eligibility check are complete. Choose Submit application to send the application.",
-            "buttons": [{"id": "SUBMIT_APPLICATION", "title": "Submit application"}],
+            "text": render_message("ELIGIBILITY_AND_DOCS_READY", lang),
+            "buttons": [render_button("SUBMIT_APPLICATION", "SUBMIT", lang)],
             "session_updates": {"stage": "eligible_documents_verified"},
         }
 
@@ -571,22 +575,22 @@ def handle_payload(payload: dict[str, Any], p4_tools: P4Tools | None = None) -> 
         if not application_id:
             raise ValueError("Submitted session is missing application_id")
         if message.get("button_id") == "CHECK_STATUS" or text.strip().casefold() in ("status", "check status"):
-            return _get_application_status(p4_tools, application_id)
+            return _get_application_status(p4_tools, application_id, lang)
         return {
-            "text": f"Your application was submitted. Reference ID: {application_id}.",
-            "buttons": [{"id": "CHECK_STATUS", "title": "Check status"}],
+            "text": render_message("SUBMITTED", lang, application_id=application_id),
+            "buttons": [render_button("CHECK_STATUS", "STATUS", lang)],
             "session_updates": {"stage": "submitted"},
         }
 
     if stage == "documents_verified" and scheme_id:
         return {
-            "text": "Document checks are complete. Eligibility has not been decided, and no application has been submitted.",
+            "text": render_message("DOCS_VERIFIED_NOT_SUBMITTED", lang),
             "session_updates": {"stage": "documents_verified"},
         }
 
     return {
-        "text": "Please choose a scheme to get started:",
-        "buttons": SCHEME_BUTTONS,
+        "text": render_message("CHOOSE_SCHEME", lang),
+        "buttons": render_buttons(lang),
         "session_updates": {"stage": "selecting_scheme"},
     }
 

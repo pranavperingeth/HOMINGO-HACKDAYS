@@ -5,6 +5,7 @@ from unittest.mock import patch
 
 from p1_bot_core.models import CitizenSession, IncomingMessage
 from p2_conversation.api import create_app, handle_message, handle_payload
+from p2_conversation.messages import render_button, render_message
 from p2_conversation.tools import ToolUnavailable
 
 SAMPLES = Path(__file__).resolve().parents[2] / "p3_documents" / "samples"
@@ -134,6 +135,16 @@ class TestConversationFlow(unittest.TestCase):
                 "doc_context": context or {"verified": {}},
             },
         }
+
+    def test_missing_malayalam_copy_falls_back_to_english(self):
+        self.assertEqual(
+            render_message("WELCOME", "ml"),
+            "Hello! I can help you with these schemes. Please choose one:",
+        )
+        self.assertEqual(
+            render_button("CHECK_ELIGIBILITY", "CHECK_ELIGIBILITY", "ml")["title"],
+            "Check eligibility",
+        )
 
     def test_greeting_offers_three_schemes(self):
         reply = handle_payload(self._payload())

@@ -6,6 +6,8 @@ P2 provides the conversation handler used by P1. Its Python-module and HTTP adap
 
 The English flow greets the citizen, offers the three locked schemes, and asks for applicant details one at a time. Citizens can opt into P3's document-readiness checks; these do not decide eligibility or submit an application. Eligibility decisions and department actions remain with P4.
 
+P2-authored citizen messages and button titles are centralized in `p2_conversation/messages.py`. Each entry is keyed by message or button ID and supports language-specific copy with English fallback. Malayalam translations can be added there later; messages produced by P3 remain owned by P3.
+
 For offline tests, `DOCS_EXTRACTOR=mock` only recognizes P3's sample images with matching `.truth.json` sidecars. Real WhatsApp uploads need P3's live extractor configured with `DOCS_EXTRACTOR=llm` and `OPENROUTER_API_KEY`.
 
 ## P4 tool boundary
