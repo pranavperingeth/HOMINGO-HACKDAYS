@@ -21,7 +21,7 @@ from p1_bot_core.config import Settings
 from p1_bot_core.formatting import build_meta_message_payload, format_buttons_as_text, normalize_button_selection
 from p1_bot_core.media import MediaStore
 from p1_bot_core.models import QuickReplyButton
-from p1_bot_core.providers import MetaCloudProvider, MockWhatsAppProvider, TwilioWhatsAppProvider
+from p1_bot_core.providers import EvolutionAPIProvider, MetaCloudProvider, MockWhatsAppProvider, TwilioWhatsAppProvider
 from p1_bot_core.reliability import PermanentError, mask_phone, normalize_phone
 from p1_bot_core.session_store import SessionStore
 
@@ -189,6 +189,157 @@ class TestTwilioAndMetaProviders(unittest.TestCase):
         with patch("p1_bot_core.providers.requests.get", side_effect=[lookup_resp, bin_resp]):
             saved = p.download_media(msgs[1].media, self.media_store, msgs[1].phone, msgs[1].message_id)
             self.assertEqual(Path(saved.local_path).read_bytes(), b"PNG_DATA")
+
+
+class TestEvolutionAPIProvider(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.media_store = MediaStore(str(Path(self.tmp) / "media"))
+        self.cfg = Settings(
+            provider="evolution",
+            db_path=str(Path(self.tmp) / "evo.db"),
+            media_dir=str(Path(self.tmp) / "media"),
+            evolution_api_url="http://evo.local:8080",
+            evolution_api_key="evo-key-123",
+            evolution_instance="citizen-bot",
+            evolution_webhook_secret="evo-wh-sec",
+            retry_max_attempts=2,
+            retry_base_delay_seconds=0.01,
+        )
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_verify_parse_filters_and_media_download(self):
+        p = EvolutionAPIProvider(self.cfg)
+        ok, _, code = p.verify_webhook(
+            method="POST", headers={"X-Webhook-Secret": "evo-wh-sec"}, args={}, raw_body=b"{}", url=""
+        )
+        self.assertTrue(ok)
+        self.assertEqual(code, 200)
+
+        bad, _, bad_code = p.verify_webhook(
+            method="POST", headers={"X-Webhook-Secret": "nope"}, args={}, raw_body=b"{}", url=""
+        )
+        self.assertFalse(bad)
+        self.assertEqual(bad_code, 401)
+
+        # Non-upsert events, fromMe, and group messages are ignored
+        self.assertEqual(p.parse_webhook(form_data={}, json_data={"event": "connection.update", "data": {}}), [])
+        self.assertEqual(
+            p.parse_webhook(
+                form_data={},
+                json_data={
+                    "event": "messages.upsert",
+                    "data": [
+                        {"key": {"id": "own1", "fromMe": True, "remoteJid": "919876543210@s.whatsapp.net"},
+                         "message": {"conversation": "bot echo"}},
+                        {"key": {"id": "grp1", "fromMe": False, "remoteJid": "1203630000@g.us"},
+                         "message": {"conversation": "group chatter"}},
+                    ],
+                },
+            ),
+            [],
+        )
+
+        # Parse text (via @lid + remoteJidAlt), interactive button reply, and image (with getBase64FromMediaMessage retry)
+        upsert_payload = {
+            "event": "MESSAGES_UPSERT",
+            "instance": "citizen-bot",
+            "data": [
+                {
+                    "key": {"id": "evo-1", "fromMe": False, "remoteJid": "12345@lid", "remoteJidAlt": "919876543210@s.whatsapp.net"},
+                    "message": {"extendedTextMessage": {"text": "Hi there"}},
+                },
+                {
+                    "key": {"id": "evo-2", "fromMe": False, "remoteJid": "919876543210@s.whatsapp.net"},
+                    "message": {"buttonsResponseMessage": {"selectedButtonId": "SCH-GIRL", "selectedDisplayText": "Girl Child"}},
+                },
+                {
+                    "key": {"id": "evo-3", "fromMe": False, "remoteJid": "919876543210@s.whatsapp.net"},
+                    "message": {"imageMessage": {"mimetype": "image/png", "caption": "my id"}},
+                },
+            ],
+        }
+        msgs = p.parse_webhook(form_data={}, json_data=upsert_payload)
+        self.assertEqual(len(msgs), 3)
+        self.assertEqual(msgs[0].phone, "+919876543210")
+        self.assertEqual(msgs[0].text, "Hi there")
+        self.assertEqual(msgs[1].button_id, "SCH-GIRL")
+        self.assertEqual(msgs[2].msg_type, "image")
+
+        b64_sample = base64.b64encode(b"EVO_PNG_BYTES").decode("ascii")
+        fail_resp = MagicMock(status_code=503, text="busy")
+        good_resp = MagicMock(status_code=200, content=b"{}")
+        good_resp.json.return_value = {"base64": f"data:image/png;base64,{b64_sample}"}
+        with patch("p1_bot_core.providers.requests.post", side_effect=[fail_resp, good_resp]) as m_post:
+            att = p.download_media(msgs[2].media, self.media_store, msgs[2].phone, msgs[2].message_id)
+            self.assertEqual(m_post.call_count, 2)
+            self.assertEqual(Path(att.local_path).read_bytes(), b"EVO_PNG_BYTES")
+            self.assertIn("/chat/getBase64FromMediaMessage/citizen-bot", m_post.call_args[0][0])
+
+        # Inline base64 shortcut (WEBHOOK_BASE64=true) avoids network call
+        inline_payload = {
+            "event": "messages.upsert",
+            "data": {
+                "key": {"id": "evo-4", "fromMe": False, "remoteJid": "919876543210@s.whatsapp.net"},
+                "message": {"imageMessage": {"mimetype": "image/jpeg", "base64": base64.b64encode(b"INLINE_JPG").decode("ascii")}},
+            },
+        }
+        inline_msgs = p.parse_webhook(form_data={}, json_data=inline_payload)
+        saved_inline = p.download_media(inline_msgs[0].media, self.media_store, inline_msgs[0].phone, inline_msgs[0].message_id)
+        self.assertEqual(Path(saved_inline.local_path).read_bytes(), b"INLINE_JPG")
+
+    def test_outbound_send_text_interactive_and_media_and_flask_route(self):
+        p = EvolutionAPIProvider(self.cfg)
+        ok_resp = MagicMock(status_code=201, content=b"{}")
+        ok_resp.json.return_value = {"key": {"id": "sent-evo-1"}}
+        btns = [QuickReplyButton(id="SCH-MERIT", title="Merit Scholarship"), QuickReplyButton(id="SCH-GIRL", title="Girl Child")]
+
+        # Default numbered text mode (reliable across Baileys versions)
+        with patch("p1_bot_core.providers.requests.post", return_value=ok_resp) as m_post:
+            mid = p.send_text("+919876543210", "Choose scheme:", buttons=btns)
+            self.assertEqual(mid, "sent-evo-1")
+            self.assertIn("/message/sendText/citizen-bot", m_post.call_args[0][0])
+            self.assertEqual(m_post.call_args[1]["headers"]["apikey"], "evo-key-123")
+            self.assertIn("1. *Merit Scholarship*", m_post.call_args[1]["json"]["text"])
+
+        # Interactive buttons mode when enabled
+        p.settings.evolution_use_interactive = True
+        with patch("p1_bot_core.providers.requests.post", return_value=ok_resp) as m_post:
+            p.send_text("+919876543210", "Choose scheme:", buttons=btns)
+            self.assertIn("/message/sendButtons/citizen-bot", m_post.call_args[0][0])
+
+        # Local image upload via sendMedia
+        with patch("p1_bot_core.providers.requests.post", return_value=ok_resp) as m_post:
+            p.send_image("+919876543210", str(SAMPLES_DIR / "student_aadhaar_id.png"), caption="Sample")
+            self.assertIn("/message/sendMedia/citizen-bot", m_post.call_args[0][0])
+            self.assertEqual(m_post.call_args[1]["json"]["mediatype"], "image")
+
+        # Full Flask webhook integration (both /webhook/evolution and /webhook/evolution/messages-upsert)
+        app = create_app(settings=self.cfg)
+        try:
+            client = app.test_client()
+            with patch("p1_bot_core.providers.requests.post", return_value=ok_resp) as m_post:
+                unauth = client.post("/webhook/evolution", json={"event": "messages.upsert", "data": {}})
+                self.assertEqual(unauth.status_code, 401)
+
+                r = client.post(
+                    "/webhook/evolution/messages-upsert",
+                    headers={"apikey": "evo-wh-sec"},
+                    json={
+                        "event": "messages.upsert",
+                        "data": {
+                            "key": {"id": "evo-fl-1", "fromMe": False, "remoteJid": "919876543210@s.whatsapp.net"},
+                            "message": {"conversation": "hi"},
+                        },
+                    },
+                )
+                self.assertEqual(r.status_code, 200)
+                self.assertEqual(r.get_json()["results"][0]["stage"], "selecting_scheme")
+                self.assertEqual(m_post.call_count, 1)
+        finally:
+            app.extensions["p1"]["store"].close()
 
 
 class TestEndToEndBotRouterAndPhase2(unittest.TestCase):

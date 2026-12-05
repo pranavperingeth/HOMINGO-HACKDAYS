@@ -3,15 +3,15 @@
 Owns the WhatsApp transport layer, persistent per-citizen session state (keyed by normalized E.164 phone number), inbound media download & handoff to P3/P2, message routing, quick-reply formatting, reliability (dedup + retries + error fallback), inactivity reminders, and proactive status updates triggered by P4.
 
 ## Architecture
-- `config.py`: Environment settings (`WHATSAPP_PROVIDER`, Twilio/Meta credentials, P2/P4 hooks, retry & reminder thresholds) and `en`/`ml` status & reminder templates.
+- `config.py`: Environment settings (`WHATSAPP_PROVIDER`, Evolution API / Twilio / Meta credentials, P2/P4 hooks, retry & reminder thresholds) and `en`/`ml` status & reminder templates.
 - `models.py`: Provider-agnostic `IncomingMessage`, `MediaAttachment`, `QuickReplyButton`, `AgentReply`, and `CitizenSession`.
 - `session_store.py`: Thread-safe SQLite persistence (`sessions`, atomic `dedup_events`, `notification_log`) + per-phone locks.
 - `media.py`: Safe local media persistence under `media_store/` with MIME-to-extension mapping and size limits.
-- `formatting.py`: WhatsApp formatting, Meta interactive button/list payloads, Twilio numbered fallback, and numeric/label reply resolution.
-- `providers.py`: `MockWhatsAppProvider`, `TwilioWhatsAppProvider`, and `MetaCloudProvider` (webhook verification, parsing, media download with retries, outbound send with retries).
+- `formatting.py`: WhatsApp formatting, Meta/Evolution interactive button/list payloads, numbered fallback, and numeric/label reply resolution.
+- `providers.py`: `EvolutionAPIProvider`, `MockWhatsAppProvider`, `TwilioWhatsAppProvider`, and `MetaCloudProvider` (webhook verification, parsing, media download with retries, outbound send with retries).
 - `agent_bridge.py`: Pluggable P2 connector (`P2_AGENT_URL`, `P2_AGENT_MODULE`, or `LocalP3DemoAgent` wired directly to `p3_documents/api.py`).
 - `router.py`: `BotRouter`, `ProactiveNotifier` (P4 status updates), and `ReminderService` (mid-flow silence detection & resume).
-- `app.py`: Flask HTTP server exposing `/webhook/twilio`, `/webhook/meta`, `/webhook/mock`, `/events/status-update`, `/admin/run-reminders`, `/admin/sessions/<phone>`, and `/health`.
+- `app.py`: Flask HTTP server exposing `/webhook/evolution`, `/webhook/twilio`, `/webhook/meta`, `/webhook/mock`, `/events/status-update`, `/admin/run-reminders`, `/admin/sessions/<phone>`, and `/health`.
 - `cli_demo.py`: Interactive terminal WhatsApp simulator and Day-1 media smoke check.
 
 ## Quickstart
@@ -33,9 +33,25 @@ python3 p1_bot_core/cli_demo.py
 python3 -m p1_bot_core.app
 ```
 
-## Connecting Real WhatsApp Sandbox
+## Connecting WhatsApp
 
-### Option A: Twilio WhatsApp Sandbox
+### Option A (Primary): Evolution API v2
+```bash
+export WHATSAPP_PROVIDER=evolution
+export EVOLUTION_API_URL=http://localhost:8080
+export EVOLUTION_API_KEY=your-evolution-api-key
+export EVOLUTION_INSTANCE=citizen-bot
+# Optional shared webhook secret check (matches X-Webhook-Secret or apikey header/body):
+export EVOLUTION_WEBHOOK_SECRET=your-webhook-secret
+# Optional native interactive buttons/lists (default false uses numbered text for Baileys reliability):
+export EVOLUTION_USE_INTERACTIVE=false
+python3 -m p1_bot_core.app
+# In Evolution API, point instance webhook URL to:
+#   http://<your-p1-host>:5001/webhook/evolution
+# Enable event: MESSAGES_UPSERT (works with both WEBHOOK_BY_EVENTS=true/false and WEBHOOK_BASE64=true/false)
+```
+
+### Option B: Twilio WhatsApp Sandbox
 ```bash
 export WHATSAPP_PROVIDER=twilio
 export TWILIO_ACCOUNT_SID=AC...
@@ -47,7 +63,7 @@ python3 -m p1_bot_core.app
 # Point Twilio Sandbox webhook URL to: https://<your-tunnel>/webhook/twilio
 ```
 
-### Option B: Meta WhatsApp Cloud API
+### Option C: Meta WhatsApp Cloud API
 ```bash
 export WHATSAPP_PROVIDER=meta
 export META_ACCESS_TOKEN=EAAG...

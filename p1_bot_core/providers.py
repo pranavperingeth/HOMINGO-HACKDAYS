@@ -12,7 +12,7 @@ import uuid
 import requests
 
 from p1_bot_core.config import Settings
-from p1_bot_core.formatting import build_meta_message_payload, format_buttons_as_text
+from p1_bot_core.formatting import build_meta_message_payload, format_buttons_as_text, truncate_label
 from p1_bot_core.media import MediaStore
 from p1_bot_core.models import IncomingMessage, MediaAttachment, QuickReplyButton
 from p1_bot_core.reliability import (
@@ -519,13 +519,331 @@ class MetaCloudProvider(WhatsAppProvider):
         )
 
 
+def _decode_base64_payload(b64_str: str) -> tuple[bytes, str | None]:
+    """Decode raw base64 or a 'data:<mime>;base64,...' URI into bytes and optional MIME type."""
+    mime = None
+    raw = (b64_str or "").strip()
+    if raw.startswith("data:") and ";base64," in raw:
+        header, raw = raw.split(";base64,", 1)
+        mime = header[5:].split(";")[0].strip().lower() or None
+    try:
+        return base64.b64decode(raw), mime
+    except Exception as exc:
+        raise PermanentError(f"Invalid base64 media payload: {exc}") from exc
+
+
+def _unwrap_evolution_message(msg_obj: dict[str, Any]) -> dict[str, Any]:
+    """Unwrap nested WhatsApp wrappers (ephemeral, viewOnce, documentWithCaption)."""
+    cur = msg_obj or {}
+    for _ in range(3):
+        for wrapper in ("ephemeralMessage", "viewOnceMessage", "viewOnceMessageV2", "documentWithCaptionMessage"):
+            if wrapper in cur and isinstance(cur[wrapper], dict) and isinstance(cur[wrapper].get("message"), dict):
+                cur = cur[wrapper]["message"]
+                break
+        else:
+            break
+    return cur
+
+
+class EvolutionAPIProvider(WhatsAppProvider):
+    """Evolution API v2 provider (self-hosted WhatsApp REST gateway)."""
+
+    name = "evolution"
+
+    def __init__(self, settings: Settings):
+        self.settings = settings
+        self._pending_media_meta: dict[str, tuple[str | None, dict[str, Any] | None]] = {}
+
+    def verify_webhook(
+        self, *, method: str, headers: dict[str, str], args: dict[str, str], raw_body: bytes, url: str
+    ) -> tuple[bool, str | None, int]:
+        secret = self.settings.evolution_webhook_secret
+        if not secret:
+            return True, None, 200
+        provided = (
+            headers.get("X-Webhook-Secret")
+            or headers.get("x-webhook-secret")
+            or headers.get("apikey")
+            or headers.get("Apikey")
+            or ""
+        )
+        if not provided and raw_body:
+            try:
+                import json
+
+                provided = str(json.loads(raw_body.decode("utf-8")).get("apikey") or "")
+            except Exception:
+                provided = ""
+        if not provided or not hmac.compare_digest(provided, secret):
+            return False, "Invalid Evolution webhook secret", 401
+        return True, None, 200
+
+    def _stash_media_meta(self, msg_id: str, inline_b64: str | None, key: dict[str, Any]) -> None:
+        if len(self._pending_media_meta) > 500:
+            self._pending_media_meta.clear()
+        self._pending_media_meta[msg_id] = (inline_b64, key)
+
+    def parse_webhook(self, *, form_data: dict[str, Any], json_data: dict[str, Any] | None) -> list[IncomingMessage]:
+        payload = json_data or {}
+        if not payload:
+            return []
+
+        event = str(payload.get("event") or "").strip().lower().replace("_", ".")
+        if event and event != "messages.upsert":
+            return []
+
+        raw_data = payload.get("data")
+        items = raw_data if isinstance(raw_data, list) else ([raw_data] if isinstance(raw_data, dict) else [])
+        messages: list[IncomingMessage] = []
+
+        for item in items:
+            key = item.get("key") or {}
+            if key.get("fromMe"):
+                continue
+
+            remote_jid = str(key.get("remoteJid") or "")
+            if self.settings.evolution_ignore_groups and (
+                "@g.us" in remote_jid or remote_jid == "status@broadcast" or "@newsletter" in remote_jid
+            ):
+                continue
+
+            # Evolution v2.2+ provides remoteJidAlt when primary JID uses WhatsApp @lid
+            jid_for_phone = str(key.get("remoteJidAlt") or remote_jid)
+            phone_digits = jid_for_phone.split("@", 1)[0].split(":", 1)[0]
+            phone = normalize_phone(phone_digits)
+            if not phone:
+                continue
+
+            msg_id = str(key.get("id") or uuid.uuid4().hex)
+            raw_msg = _unwrap_evolution_message(item.get("message") or {})
+            top_b64 = item.get("base64") or raw_msg.get("base64")
+
+            text = ""
+            button_id = None
+            media = None
+            norm_type = "unsupported"
+
+            if "conversation" in raw_msg:
+                norm_type = "text"
+                text = str(raw_msg.get("conversation") or "").strip()
+            elif "extendedTextMessage" in raw_msg:
+                norm_type = "text"
+                text = str((raw_msg.get("extendedTextMessage") or {}).get("text") or "").strip()
+            elif "buttonsResponseMessage" in raw_msg:
+                norm_type = "interactive"
+                br = raw_msg.get("buttonsResponseMessage") or {}
+                button_id = br.get("selectedButtonId")
+                text = str(br.get("selectedDisplayText") or button_id or "").strip()
+            elif "listResponseMessage" in raw_msg:
+                norm_type = "interactive"
+                lr = raw_msg.get("listResponseMessage") or {}
+                button_id = (lr.get("singleSelectReply") or {}).get("selectedRowId")
+                text = str(lr.get("title") or button_id or "").strip()
+            elif "templateButtonReplyMessage" in raw_msg:
+                norm_type = "interactive"
+                tr = raw_msg.get("templateButtonReplyMessage") or {}
+                button_id = tr.get("selectedId")
+                text = str(tr.get("selectedDisplayText") or button_id or "").strip()
+            elif "imageMessage" in raw_msg:
+                img = raw_msg.get("imageMessage") or {}
+                mime = str(img.get("mimetype") or "image/jpeg").split(";")[0].strip().lower()
+                norm_type = "image" if mime in SUPPORTED_INBOUND_MIMES else "unsupported"
+                text = str(img.get("caption") or "").strip()
+                media = MediaAttachment(media_id=msg_id, url=img.get("url"), mime_type=mime)
+                self._stash_media_meta(msg_id, img.get("base64") or top_b64, key)
+            elif "documentMessage" in raw_msg:
+                doc = raw_msg.get("documentMessage") or {}
+                mime = str(doc.get("mimetype") or "application/pdf").split(";")[0].strip().lower()
+                norm_type = "image" if mime in SUPPORTED_INBOUND_MIMES else "unsupported"
+                text = str(doc.get("caption") or "").strip()
+                media = MediaAttachment(
+                    media_id=msg_id,
+                    url=doc.get("url"),
+                    mime_type=mime,
+                    filename=doc.get("fileName"),
+                )
+                self._stash_media_meta(msg_id, doc.get("base64") or top_b64, key)
+            elif "audioMessage" in raw_msg:
+                aud = raw_msg.get("audioMessage") or {}
+                mime = str(aud.get("mimetype") or "audio/ogg").split(";")[0].strip().lower()
+                norm_type = "audio"
+                media = MediaAttachment(media_id=msg_id, url=aud.get("url"), mime_type=mime)
+                self._stash_media_meta(msg_id, aud.get("base64") or top_b64, key)
+
+            messages.append(
+                IncomingMessage(
+                    message_id=msg_id,
+                    provider=self.name,
+                    phone=phone,
+                    msg_type=norm_type,
+                    text=text,
+                    button_id=button_id,
+                    media=media,
+                    raw_payload=item,
+                )
+            )
+        return messages
+
+    def _base_url(self) -> str:
+        base = (self.settings.evolution_api_url or "").rstrip("/")
+        if not base:
+            raise PermanentError("EVOLUTION_API_URL is required")
+        return base
+
+    def _headers(self) -> dict[str, str]:
+        if not self.settings.evolution_api_key:
+            raise PermanentError("EVOLUTION_API_KEY is required")
+        return {"apikey": self.settings.evolution_api_key, "Content-Type": "application/json"}
+
+    def _instance(self) -> str:
+        inst = (self.settings.evolution_instance or "").strip()
+        if not inst:
+            raise PermanentError("EVOLUTION_INSTANCE is required")
+        return inst
+
+    def _post_evolution(self, path: str, payload: dict[str, Any], op_name: str) -> dict[str, Any]:
+        url = f"{self._base_url()}/{path.lstrip('/')}"
+        headers = self._headers()
+
+        def _post() -> dict[str, Any]:
+            resp = requests.post(url, json=payload, headers=headers, timeout=self.settings.http_timeout_seconds)
+            raise_for_http_status(resp, op_name)
+            return resp.json() if resp.content else {}
+
+        return retry_with_backoff(
+            _post,
+            max_attempts=self.settings.retry_max_attempts,
+            base_delay=self.settings.retry_base_delay_seconds,
+            logger=log,
+            op_name=op_name,
+        )
+
+    def send_text(self, to: str, text: str, buttons: list[QuickReplyButton] | None = None) -> str:
+        number = normalize_phone(to).lstrip("+")
+        inst = self._instance()
+        btns = buttons or []
+
+        if btns and self.settings.evolution_use_interactive and len(btns) <= 3:
+            res = self._post_evolution(
+                f"message/sendButtons/{inst}",
+                {
+                    "number": number,
+                    "title": "",
+                    "description": text,
+                    "buttons": [
+                        {"type": "reply", "displayText": truncate_label(b.title, 20), "id": b.id}
+                        for b in btns
+                    ],
+                },
+                "Evolution sendButtons",
+            )
+        elif btns and self.settings.evolution_use_interactive and 4 <= len(btns) <= 10:
+            res = self._post_evolution(
+                f"message/sendList/{inst}",
+                {
+                    "number": number,
+                    "title": "Options",
+                    "description": text,
+                    "buttonText": "Choose option",
+                    "sections": [
+                        {
+                            "title": "Options",
+                            "rows": [
+                                {"rowId": b.id, "title": truncate_label(b.title, 24)}
+                                for b in btns
+                            ],
+                        }
+                    ],
+                },
+                "Evolution sendList",
+            )
+        else:
+            body = format_buttons_as_text(text, btns) if btns else text
+            res = self._post_evolution(
+                f"message/sendText/{inst}",
+                {"number": number, "text": body},
+                "Evolution sendText",
+            )
+
+        return str((res.get("key") or {}).get("id") or res.get("id") or "")
+
+    def send_image(self, to: str, image_path_or_url: str, caption: str | None = None) -> str:
+        number = normalize_phone(to).lstrip("+")
+        inst = self._instance()
+
+        if image_path_or_url.startswith(("http://", "https://")):
+            media_val = image_path_or_url
+            filename = Path(image_path_or_url.split("?", 1)[0]).name or "image.jpg"
+            mime = mimetypes.guess_type(filename)[0] or "image/jpeg"
+        else:
+            src = Path(image_path_or_url)
+            if not src.exists():
+                raise PermanentError(f"Image file not found: {src}")
+            filename = src.name
+            mime = mimetypes.guess_type(filename)[0] or "image/jpeg"
+            media_val = base64.b64encode(src.read_bytes()).decode("ascii")
+
+        res = self._post_evolution(
+            f"message/sendMedia/{inst}",
+            {
+                "number": number,
+                "mediatype": "image",
+                "mimetype": mime,
+                "caption": caption or "",
+                "media": media_val,
+                "fileName": filename,
+            },
+            "Evolution sendMedia",
+        )
+        return str((res.get("key") or {}).get("id") or res.get("id") or "")
+
+    def download_media(self, media: MediaAttachment, media_store: MediaStore, phone: str, message_id: str) -> MediaAttachment:
+        inline_b64, key = self._pending_media_meta.pop(message_id, (None, None))
+        if inline_b64:
+            raw_bytes, b64_mime = _decode_base64_payload(inline_b64)
+            return media_store.save_bytes(
+                phone=phone,
+                message_id=message_id,
+                data=raw_bytes,
+                mime_type=media.mime_type or b64_mime,
+                media_id=media.media_id,
+                url=media.url,
+                original_filename=media.filename,
+            )
+
+        inst = self._instance()
+        req_key = key or {"id": media.media_id or message_id}
+        res = self._post_evolution(
+            f"chat/getBase64FromMediaMessage/{inst}",
+            {"message": {"key": req_key}, "convertToMp4": False},
+            "Evolution media download",
+        )
+        b64_str = res.get("base64")
+        if not b64_str:
+            raise PermanentError("Evolution getBase64FromMediaMessage returned no base64 data")
+        raw_bytes, b64_mime = _decode_base64_payload(str(b64_str))
+        return media_store.save_bytes(
+            phone=phone,
+            message_id=message_id,
+            data=raw_bytes,
+            mime_type=media.mime_type or b64_mime,
+            media_id=media.media_id,
+            url=media.url,
+            original_filename=media.filename,
+        )
+
+
 def create_provider(settings: Settings) -> WhatsAppProvider:
     """Instantiate the configured WhatsAppProvider."""
     name = (settings.provider or "mock").lower()
+    if name == "evolution":
+        return EvolutionAPIProvider(settings)
     if name == "twilio":
         return TwilioWhatsAppProvider(settings)
     if name == "meta":
         return MetaCloudProvider(settings)
     if name == "mock":
         return MockWhatsAppProvider(settings)
-    raise ValueError(f"Unsupported WHATSAPP_PROVIDER={settings.provider!r}; expected 'mock', 'twilio', or 'meta'")
+    raise ValueError(
+        f"Unsupported WHATSAPP_PROVIDER={settings.provider!r}; expected 'mock', 'evolution', 'twilio', or 'meta'"
+    )

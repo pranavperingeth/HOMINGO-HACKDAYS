@@ -33,6 +33,18 @@ class Settings:
     meta_app_secret: str = field(default_factory=lambda: os.getenv("META_APP_SECRET", ""))
     meta_graph_version: str = field(default_factory=lambda: os.getenv("META_GRAPH_VERSION", "v21.0"))
 
+    # Evolution API (self-hosted WhatsApp REST / Baileys / Cloud gateway)
+    evolution_api_url: str = field(default_factory=lambda: os.getenv("EVOLUTION_API_URL", "http://localhost:8080"))
+    evolution_api_key: str = field(default_factory=lambda: os.getenv("EVOLUTION_API_KEY", ""))
+    evolution_instance: str = field(default_factory=lambda: os.getenv("EVOLUTION_INSTANCE", "citizen-bot"))
+    evolution_webhook_secret: str = field(default_factory=lambda: os.getenv("EVOLUTION_WEBHOOK_SECRET", ""))
+    evolution_use_interactive: bool = field(
+        default_factory=lambda: os.getenv("EVOLUTION_USE_INTERACTIVE", "false").lower() == "true"
+    )
+    evolution_ignore_groups: bool = field(
+        default_factory=lambda: os.getenv("EVOLUTION_IGNORE_GROUPS", "true").lower() == "true"
+    )
+
     # P2 Conversation AI bridge
     p2_agent_url: str = field(default_factory=lambda: os.getenv("P2_AGENT_URL", ""))
     p2_agent_module: str = field(default_factory=lambda: os.getenv("P2_AGENT_MODULE", ""))
