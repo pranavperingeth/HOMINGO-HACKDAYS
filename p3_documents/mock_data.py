@@ -60,4 +60,15 @@ DOCS = [
        note="Issued in February 2026, which is older than the 6 month limit."),
     _d("bad_passbook_unreadable", "bank_passbook", _student_bank, "bad", ext="jpg", degrade=UNREADABLE,
        legibility="unreadable", null_truth=True, note="Phone photo that is too blurry to read at all."),
+    # ---------------- Phase 2: messy phone-style photos (tilted, shadowed, low-res) ----------------
+    _d("messy_aadhaar_tilted", "aadhaar_id", _student_id, "clean",
+       ext="jpg", degrade={"tilt": 6.5, "blur": 0.4, "shadow": 0.35, "noise": 8, "scale": 0.75, "seed": 11},
+       legibility="poor", note="Tilted and shadowed phone photo of Aadhaar ID, still readable."),
+    _d("messy_income_shadowed", "income_certificate", _student_income, "clean",
+       ext="jpg", degrade={"tilt": -2.5, "blur": 0.3, "shadow": 0.55, "noise": 12, "scale": 0.8, "seed": 19},
+       legibility="poor", note="Heavily shadowed and noisy phone photo of income certificate."),
+    _d("messy_marksheet_lowres", "marksheet", _student_marks, "bad",
+       ext="jpg", degrade={"tilt": 3.0, "blur": 1.1, "shadow": 0.25, "noise": 10, "scale": 0.45, "seed": 23},
+       legibility="poor", conf={"percentage": 0.52, "exam_year": 0.78, "exam": 0.82, "name": 0.88},
+       note="Low-resolution phone photo of marksheet; percentage needs confirmation."),
 ]

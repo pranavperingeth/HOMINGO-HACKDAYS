@@ -27,6 +27,8 @@ confirm_field(result, field, context=None, corrected_value=None) -> result      
 add_to_context(context, result) -> context                                       # call when status == "ok"
 check_scheme_documents(scheme_id, context) -> {complete, have, missing, citizen_message}
 required_documents(scheme_id) -> [{doc_type, label}]
+request_digilocker_consent(expected_type, lang="en") -> {status: "needs_consent", expected_type, citizen_message}
+submit_digilocker_consent(expected_type, consented, scheme_id=None, context=None, persona="student", lang="en") -> result
 ```
 `context` is JSON: `{"verified": {"<doc_type>": {<field values>}}}`. P1 stores it per phone number.
 

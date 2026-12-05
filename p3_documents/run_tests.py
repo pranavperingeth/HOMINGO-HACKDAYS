@@ -75,7 +75,42 @@ def main():
     ok = chk["missing"] == ["marksheet", "bonafide_certificate", "bank_passbook"] and not chk["complete"]
     passed += ok
     print(f"{'PASS' if ok else 'FAIL'}  scheme checklist: {chk['citizen_message']}")
-    total = len(CASES) + 2
+
+    # Phase 2: messy phone-style photos + preprocessing + DigiLocker consent flow
+    from extract import preprocess_image
+    from api import request_digilocker_consent, submit_digilocker_consent
+
+    messy_cases = [
+        ("messy_aadhaar_tilted", "aadhaar_id", "ok", []),
+        ("messy_income_shadowed", "income_certificate", "ok", []),
+        ("messy_marksheet_lowres", "marksheet", "needs_confirmation", ["LOW_CONFIDENCE"]),
+    ]
+    for stem, exp_type, exp_status, exp_codes in messy_cases:
+        res = validate_document(str(S / f"{stem}.jpg"), exp_type, context=ctx, today=TODAY)
+        codes = [i["code"] for i in res["issues"]]
+        ok = res["status"] == exp_status and all(c in codes for c in exp_codes)
+        passed += ok
+        print(f"{'PASS' if ok else 'FAIL'}  {stem:30s} as {exp_type:20s} -> {res['status']:18s} {codes}")
+
+    _, jpeg_bytes = preprocess_image(str(S / "messy_marksheet_lowres.jpg"))
+    ok = len(jpeg_bytes) > 0
+    passed += ok
+    print(f"{'PASS' if ok else 'FAIL'}  preprocess_image on low-res phone photo ({len(jpeg_bytes)} bytes)")
+
+    dl_prompt = request_digilocker_consent("income_certificate")
+    dl_ok = submit_digilocker_consent("income_certificate", True, scheme_id="SCH-MERIT", context=ctx, today=TODAY)
+    dl_declined = submit_digilocker_consent("income_certificate", False, today=TODAY)
+    dl_unavail = submit_digilocker_consent("marksheet", True, persona="senior", today=TODAY)
+    ok = (
+        dl_prompt["status"] == "needs_consent"
+        and dl_ok["status"] == "ok" and dl_ok.get("source") == "digilocker"
+        and dl_declined["status"] == "needs_fix" and dl_declined["issues"][0]["code"] == "DIGILOCKER_DECLINED"
+        and dl_unavail["status"] == "needs_fix" and dl_unavail["issues"][0]["code"] == "DIGILOCKER_UNAVAILABLE"
+    )
+    passed += ok
+    print(f"{'PASS' if ok else 'FAIL'}  digilocker consent flow (prompt, fetch, decline, unavailable)")
+
+    total = len(CASES) + 2 + len(messy_cases) + 2
     print(f"\n{passed}/{total} passed")
 
     if LIVE:

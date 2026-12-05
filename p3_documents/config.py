@@ -91,6 +91,10 @@ NAME_CONFIRM = 0.75       # between NAME_CONFIRM and NAME_OK -> ask "same person
 MESSAGES = {
     "OK": {"en": "Your {label} looks good ✅", "ml": None},
     "SYSTEM_ERROR": {"en": "Sorry, I had trouble checking that document. Please send it again.", "ml": None},
+    "DIGILOCKER_CONSENT_PROMPT": {"en": "Would you like to fetch your {doc_label} directly from DigiLocker instead of uploading a photo? Reply Yes to give consent, or send a photo.", "ml": None},
+    "DIGILOCKER_FETCHED": {"en": "Fetched your {doc_label} from DigiLocker and verified it.", "ml": None},
+    "DIGILOCKER_DECLINED": {"en": "No problem! Please upload a clear photo of your {doc_label} instead.", "ml": None},
+    "DIGILOCKER_UNAVAILABLE": {"en": "DigiLocker doesn't have a {doc_label} on file for this profile. Please upload a photo instead.", "ml": None},
     "UNREADABLE": {"en": "I couldn't read your {label}. Please retake the photo in good light, with the whole page flat and visible.", "ml": None},
     "NOT_RECOGNISED": {"en": "I couldn't tell what this document is. I need your {label}. Please send a clear photo of it.", "ml": None},
     "WRONG_DOCUMENT": {"en": "This looks like your {detected_label}, but I need your {label}. Please send the {label}.", "ml": None},

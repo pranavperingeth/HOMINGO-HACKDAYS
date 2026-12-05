@@ -77,3 +77,57 @@ def confirm_field(result, field, context=None, corrected_value=None, lang="en"):
     today = date.fromisoformat(result["today"]) if result.get("today") else get_today()
     out = validate(ext, result["expected_type"], context, today, lang)
     return _finish(out, result.get("scheme_id"), context, lang)
+
+
+_DIGILOCKER_SAMPLE_PREFIX = {
+    "aadhaar_id": "aadhaar_id",
+    "income_certificate": "income_cert",
+    "marksheet": "marksheet",
+    "bonafide_certificate": "bonafide",
+    "bank_passbook": "passbook",
+}
+
+
+def request_digilocker_consent(expected_type, lang="en"):
+    """Ask the citizen for consent to fetch a document from DigiLocker instead of uploading a photo."""
+    if expected_type not in DOC_TYPES:
+        raise ValueError(f"unknown document type {expected_type!r}; use one of {list(DOC_TYPES)}")
+    return {
+        "status": "needs_consent",
+        "expected_type": expected_type,
+        "citizen_message": render("DIGILOCKER_CONSENT_PROMPT", lang, doc_label=DOC_TYPES[expected_type]["label"]),
+    }
+
+
+def submit_digilocker_consent(expected_type, consented, scheme_id=None, context=None, persona="student", lang="en", today=None):
+    """Mocked DigiLocker fetch after citizen consent. Returns the same shape as validate_document."""
+    if expected_type not in DOC_TYPES:
+        raise ValueError(f"unknown document type {expected_type!r}; use one of {list(DOC_TYPES)}")
+    doc_label = DOC_TYPES[expected_type]["label"]
+    if not consented:
+        msg = render("DIGILOCKER_DECLINED", lang, doc_label=doc_label)
+        return {"status": "needs_fix", "expected_type": expected_type, "fields": {}, "confidence": {},
+                "issues": [{"code": "DIGILOCKER_DECLINED", "severity": "info", "field": None, "message": msg}],
+                "confirm": [], "retake": False, "citizen_message": msg}
+
+    import json
+    from pathlib import Path
+    sample_name = f"{persona}_{_DIGILOCKER_SAMPLE_PREFIX[expected_type]}.truth.json"
+    truth_path = Path(__file__).parent / "samples" / sample_name
+    if not truth_path.exists():
+        msg = render("DIGILOCKER_UNAVAILABLE", lang, doc_label=doc_label)
+        return {"status": "needs_fix", "expected_type": expected_type, "fields": {}, "confidence": {},
+                "issues": [{"code": "DIGILOCKER_UNAVAILABLE", "severity": "info", "field": None, "message": msg}],
+                "confirm": [], "retake": False, "citizen_message": msg}
+
+    extracted = json.loads(truth_path.read_text())
+    extracted["legibility"] = "good"
+    extracted["confirmed"] = []
+    for f in extracted.get("fields", {}).values():
+        if f.get("value") is not None:
+            f["confidence"] = 1.0
+    out = validate(extracted, expected_type, context, today or get_today(), lang)
+    out["source"] = "digilocker"
+    if out["status"] == "ok":
+        out["citizen_message"] = render("DIGILOCKER_FETCHED", lang, doc_label=doc_label)
+    return _finish(out, scheme_id, context, lang)

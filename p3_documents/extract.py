@@ -101,13 +101,29 @@ def normalize(raw):
 
 
 # ---------------------------------------------------------------- OCR + LLM
+def preprocess_image(path):
+    """Normalize EXIF orientation, contrast, and low-res phone photos in memory; returns (PIL.Image, JPEG bytes)."""
+    import io
+    from PIL import Image, ImageEnhance, ImageOps
+
+    img = ImageOps.exif_transpose(Image.open(path)).convert("RGB")
+    if max(img.size) < 900:
+        scale = 900 / max(img.size)
+        img = img.resize((int(img.width * scale), int(img.height * scale)), Image.BICUBIC)
+    img = ImageOps.autocontrast(img, cutoff=1)
+    img = ImageEnhance.Sharpness(img).enhance(1.2)
+    buf = io.BytesIO()
+    img.save(buf, format="JPEG", quality=90)
+    return img, buf.getvalue()
+
+
 def ocr_text(path):
     if Path(path).suffix.lower() == ".pdf":
         return ""
     try:
         import pytesseract
-        from PIL import Image
-        return pytesseract.image_to_string(Image.open(path))[:3000]
+        img, _ = preprocess_image(path)
+        return pytesseract.image_to_string(img)[:3000]
     except Exception:
         return ""                                  # OCR is only a hint; the LLM reads the image itself
 
@@ -150,11 +166,17 @@ def _call_llm(path, prompt):
     if not key:
         raise RuntimeError("OPENROUTER_API_KEY is not set")
     mt = mimetypes.guess_type(path)[0] or "image/jpeg"
-    data = base64.standard_b64encode(Path(path).read_bytes()).decode()
-    data_url = f"data:{mt};base64,{data}"
     if mt == "application/pdf":
+        data = base64.standard_b64encode(Path(path).read_bytes()).decode()
+        data_url = f"data:{mt};base64,{data}"
         block = {"type": "file", "file": {"filename": Path(path).name, "file_data": data_url}}
     else:
+        try:
+            _, raw_bytes = preprocess_image(path)
+            mt = "image/jpeg"
+        except Exception:
+            raw_bytes = Path(path).read_bytes()
+        data_url = f"data:{mt};base64,{base64.standard_b64encode(raw_bytes).decode()}"
         block = {"type": "image_url", "image_url": {"url": data_url}}
     client = OpenAI(base_url=OPENROUTER_BASE_URL, api_key=key)
     resp = client.chat.completions.create(
