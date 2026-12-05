@@ -1,0 +1,162 @@
+[
+  {
+    "id": "merit_anjali_clean",
+    "scheme_id": "SCH-MERIT",
+    "applicant_details": {"name": "Anjali S Menon", "dob": "2007-04-12", "state": "Kerala", "annual_income": 180000, "marks_percentage": 91.5, "gender": "Female"},
+    "expected_eligible": true,
+    "expected_other_eligible": ["SCH-GIRL"],
+    "expected_discretion": false
+  },
+  {
+    "id": "girl_anjali_clean",
+    "scheme_id": "SCH-GIRL",
+    "applicant_details": {"name": "Anjali S Menon", "dob": "2007-04-12", "state": "Kerala", "annual_income": 180000, "marks_percentage": 91.5, "gender": "Female"},
+    "expected_eligible": true,
+    "expected_other_eligible": ["SCH-MERIT"],
+    "expected_discretion": false
+  },
+  {
+    "id": "girl_without_gender_in_intake",
+    "scheme_id": "SCH-GIRL",
+    "applicant_details": {"name": "Anjali S Menon", "dob": "2007-04-12", "state": "Kerala", "annual_income": 180000, "marks_percentage": 91.5},
+    "expected_eligible": true,
+    "expected_other_eligible": ["SCH-MERIT"],
+    "expected_discretion": false
+  },
+  {
+    "id": "pension_gopalan_clean",
+    "scheme_id": "SCH-PENSION",
+    "applicant_details": {"name": "Gopalan Nair", "dob": "1955-08-03", "state": "Kerala", "annual_income": 60000},
+    "expected_eligible": true,
+    "expected_other_eligible": [],
+    "expected_discretion": false
+  },
+  {
+    "id": "merit_exact_income_boundary",
+    "scheme_id": "SCH-MERIT",
+    "applicant_details": {"name": "Meera K", "dob": "2006-05-10", "state": "KL", "annual_income": 250000, "marks_percentage": 75.0},
+    "expected_eligible": true,
+    "expected_other_eligible": ["SCH-GIRL"],
+    "expected_discretion": false
+  },
+  {
+    "id": "merit_borderline_income_discretion",
+    "scheme_id": "SCH-MERIT",
+    "applicant_details": {"name": "Meera K", "dob": "2006-05-10", "state": "Kerala", "annual_income": 265000, "marks_percentage": 82.0},
+    "expected_eligible": null,
+    "expected_other_eligible": ["SCH-GIRL"],
+    "expected_discretion": true
+  },
+  {
+    "id": "merit_borderline_marks_discretion",
+    "scheme_id": "SCH-MERIT",
+    "applicant_details": {"name": "Arun R", "dob": "2006-01-15", "state": "Kerala", "annual_income": 120000, "marks_percentage": 73.5},
+    "expected_eligible": null,
+    "expected_other_eligible": ["SCH-GIRL"],
+    "expected_discretion": true
+  },
+  {
+    "id": "merit_high_income_ineligible_but_girl_eligible",
+    "scheme_id": "SCH-MERIT",
+    "applicant_details": {"name": "Divya V", "dob": "2006-09-01", "state": "Kerala", "annual_income": 290000, "marks_percentage": 85.0, "gender": "Female"},
+    "expected_eligible": false,
+    "expected_other_eligible": ["SCH-GIRL"],
+    "expected_discretion": false
+  },
+  {
+    "id": "merit_low_marks_ineligible",
+    "scheme_id": "SCH-MERIT",
+    "applicant_details": {"name": "Rahul P", "dob": "2006-09-01", "state": "Kerala", "annual_income": 100000, "marks_percentage": 55.0},
+    "expected_eligible": false,
+    "expected_other_eligible": [],
+    "expected_discretion": false
+  },
+  {
+    "id": "merit_non_kerala_ineligible",
+    "scheme_id": "SCH-MERIT",
+    "applicant_details": {"name": "Kiran T", "dob": "2006-09-01", "state": "Tamil Nadu", "annual_income": 90000, "marks_percentage": 92.0},
+    "expected_eligible": false,
+    "expected_other_eligible": [],
+    "expected_discretion": false
+  },
+  {
+    "id": "merit_too_young_ineligible",
+    "scheme_id": "SCH-MERIT",
+    "applicant_details": {"name": "Neha M", "dob": "2012-06-01", "state": "Kerala", "annual_income": 90000, "marks_percentage": 90.0},
+    "expected_eligible": false,
+    "expected_other_eligible": [],
+    "expected_discretion": false
+  },
+  {
+    "id": "merit_borderline_age_16_discretion",
+    "scheme_id": "SCH-MERIT",
+    "applicant_details": {"name": "Neha M", "dob": "2010-06-01", "state": "Kerala", "annual_income": 90000, "marks_percentage": 90.0},
+    "expected_eligible": null,
+    "expected_other_eligible": [],
+    "expected_discretion": true
+  },
+  {
+    "id": "girl_male_applicant_ineligible",
+    "scheme_id": "SCH-GIRL",
+    "applicant_details": {"name": "Vishnu S", "dob": "2006-04-12", "state": "Kerala", "annual_income": 150000, "marks_percentage": 80.0, "gender": "Male"},
+    "expected_eligible": false,
+    "expected_other_eligible": ["SCH-MERIT"],
+    "expected_discretion": false
+  },
+  {
+    "id": "girl_borderline_income_discretion",
+    "scheme_id": "SCH-GIRL",
+    "applicant_details": {"name": "Lakshmi N", "dob": "2006-04-12", "state": "Kerala", "annual_income": 320000, "marks_percentage": 68.0, "gender": "Female"},
+    "expected_eligible": null,
+    "expected_other_eligible": [],
+    "expected_discretion": true
+  },
+  {
+    "id": "girl_borderline_marks_discretion",
+    "scheme_id": "SCH-GIRL",
+    "applicant_details": {"name": "Sneha J", "dob": "2006-04-12", "state": "Kerala", "annual_income": 200000, "marks_percentage": 58.5, "gender": "Female"},
+    "expected_eligible": null,
+    "expected_other_eligible": [],
+    "expected_discretion": true
+  },
+  {
+    "id": "pension_exact_age_60",
+    "scheme_id": "SCH-PENSION",
+    "applicant_details": {"name": "Narayanan K", "dob": "1966-12-03", "state": "Kerala", "annual_income": 100000},
+    "expected_eligible": true,
+    "expected_other_eligible": [],
+    "expected_discretion": false
+  },
+  {
+    "id": "pension_borderline_age_59_discretion",
+    "scheme_id": "SCH-PENSION",
+    "applicant_details": {"name": "Saraswathi P", "dob": "1967-06-01", "state": "Kerala", "annual_income": 75000},
+    "expected_eligible": null,
+    "expected_other_eligible": [],
+    "expected_discretion": true
+  },
+  {
+    "id": "pension_borderline_income_discretion",
+    "scheme_id": "SCH-PENSION",
+    "applicant_details": {"name": "Raghavan T", "dob": "1958-01-01", "state": "Kerala", "annual_income": 108000},
+    "expected_eligible": null,
+    "expected_other_eligible": [],
+    "expected_discretion": true
+  },
+  {
+    "id": "pension_high_income_ineligible",
+    "scheme_id": "SCH-PENSION",
+    "applicant_details": {"name": "Mathew V", "dob": "1954-01-01", "state": "Kerala", "annual_income": 240000},
+    "expected_eligible": false,
+    "expected_other_eligible": [],
+    "expected_discretion": false
+  },
+  {
+    "id": "pension_special_circumstance_discretion",
+    "scheme_id": "SCH-PENSION",
+    "applicant_details": {"name": "Mary J", "dob": "1954-01-01", "state": "Kerala", "annual_income": 65000, "special_circumstance": "Bedridden widow medical exemption"},
+    "expected_eligible": null,
+    "expected_other_eligible": [],
+    "expected_discretion": true
+  }
+]
