@@ -221,6 +221,12 @@ class TestFullStackP1P2P3P4Integration(unittest.TestCase):
         r_status = send_text("12", "1")
         self.assertIn("under_review", r_status["outbox"][0]["text"])
 
+        # 8. Even after saying "hi" (fresh session), "Check status" looks up by phone
+        send_text("13", "hi")
+        r_status2 = send_text("14", "Check status")
+        self.assertIn(app_id, r_status2["outbox"][0]["text"])
+        self.assertIn("under_review", r_status2["outbox"][0]["text"])
+
 
 if __name__ == "__main__":
     unittest.main()

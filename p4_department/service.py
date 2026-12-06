@@ -280,7 +280,13 @@ class DepartmentService:
             "updated_at": app["updated_at"],
         }
 
-    def list_applications(self, *, status: str | None = None, scheme_id: str | None = None) -> list[dict[str, Any]]:
+    def list_applications(
+        self,
+        *,
+        status: str | None = None,
+        scheme_id: str | None = None,
+        phone: str | None = None,
+    ) -> list[dict[str, Any]]:
         clauses, params = [], []
         if status:
             clauses.append("status = ?")
@@ -288,6 +294,9 @@ class DepartmentService:
         if scheme_id:
             clauses.append("scheme_id = ?")
             params.append(scheme_id)
+        if phone:
+            clauses.append("phone = ?")
+            params.append(phone.strip())
         where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
         with self._lock:
             rows = self._conn.execute(

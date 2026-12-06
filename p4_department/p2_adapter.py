@@ -37,6 +37,9 @@ class LocalP4Tools:
         except ApplicationNotFoundError as exc:
             raise ToolUnavailable(str(exc)) from exc
 
+    def get_applications_for_phone(self, phone: str) -> list[dict[str, Any]]:
+        return self.service.list_applications(phone=phone)
+
 
 class HttpP4Tools:
     """HTTP client implementation of p2_conversation.tools.P4Tools calling a running P4 server."""
@@ -70,6 +73,15 @@ class HttpP4Tools:
         )
         resp.raise_for_status()
         return resp.json()
+
+    def get_applications_for_phone(self, phone: str) -> list[dict[str, Any]]:
+        resp = requests.get(
+            f"{self.base_url}/api/applications",
+            params={"phone": phone},
+            timeout=self.timeout,
+        )
+        resp.raise_for_status()
+        return list(resp.json().get("applications") or [])
 
 
 def handle_payload(payload: dict[str, Any], service: DepartmentService | None = None) -> dict[str, Any]:

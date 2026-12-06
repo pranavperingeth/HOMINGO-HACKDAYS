@@ -276,6 +276,7 @@ def create_app(*, service: DepartmentService | None = None, db_path: str | None 
         apps = svc.list_applications(
             status=request.args.get("status") or None,
             scheme_id=request.args.get("scheme_id") or None,
+            phone=request.args.get("phone") or None,
         )
         return jsonify({"applications": apps}), 200
 
