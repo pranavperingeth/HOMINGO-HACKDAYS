@@ -656,6 +656,10 @@ class TestEndToEndBotRouterAndPhase2(unittest.TestCase):
     def test_chat_simulator_and_sample_and_multipart_uploads(self):
         import io
 
+        home = self.client.get("/")
+        self.assertEqual(home.status_code, 302)
+        self.assertEqual(home.headers["Location"], "/chat")
+
         chat = self.client.get("/chat")
         self.assertEqual(chat.status_code, 200)
         self.assertIn("Kerala Citizen Scheme Bot", chat.get_data(as_text=True))

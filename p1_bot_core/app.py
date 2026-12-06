@@ -8,7 +8,7 @@ import time
 from typing import Any
 import uuid
 
-from flask import Flask, Response, jsonify, render_template_string, request
+from flask import Flask, Response, jsonify, redirect, render_template_string, request
 
 from p1_bot_core.agent_bridge import AgentBridge, AgentCallable
 from p1_bot_core.chat_ui import CHAT_HTML
@@ -99,6 +99,10 @@ def create_app(
     @app.get("/health")
     def health():
         return jsonify({"status": "ok", "provider": active_provider.name}), 200
+
+    @app.get("/")
+    def home():
+        return redirect("/chat")
 
     @app.post("/webhook/twilio")
     def webhook_twilio():
