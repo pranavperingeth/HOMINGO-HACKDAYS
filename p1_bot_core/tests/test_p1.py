@@ -21,7 +21,13 @@ from p1_bot_core.config import Settings
 from p1_bot_core.formatting import build_meta_message_payload, format_buttons_as_text, normalize_button_selection
 from p1_bot_core.media import MediaStore
 from p1_bot_core.models import QuickReplyButton
-from p1_bot_core.providers import EvolutionAPIProvider, MetaCloudProvider, MockWhatsAppProvider, TwilioWhatsAppProvider
+from p1_bot_core.providers import (
+    EvolutionAPIProvider,
+    MetaCloudProvider,
+    MockWhatsAppProvider,
+    TwilioWhatsAppProvider,
+    WAHAProvider,
+)
 from p1_bot_core.reliability import PermanentError, mask_phone, normalize_phone
 from p1_bot_core.session_store import SessionStore
 
@@ -338,6 +344,110 @@ class TestEvolutionAPIProvider(unittest.TestCase):
                 self.assertEqual(r.status_code, 200)
                 self.assertEqual(r.get_json()["results"][0]["stage"], "selecting_scheme")
                 self.assertEqual(m_post.call_count, 1)
+        finally:
+            app.extensions["p1"]["store"].close()
+
+
+class TestWAHAProvider(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.media_store = MediaStore(str(Path(self.tmp) / "media"))
+        self.cfg = Settings(
+            provider="waha",
+            db_path=str(Path(self.tmp) / "waha.db"),
+            media_dir=str(Path(self.tmp) / "media"),
+            waha_api_url="http://localhost:3005",
+            waha_api_key="waha-key-1",
+            waha_session="default",
+            waha_webhook_secret="waha-wh-sec",
+            retry_max_attempts=2,
+            retry_base_delay_seconds=0.01,
+        )
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_verify_parse_filters_media_download_and_flask_route(self):
+        p = WAHAProvider(self.cfg)
+        ok, _, code = p.verify_webhook(
+            method="POST", headers={"X-Webhook-Secret": "waha-wh-sec"}, args={}, raw_body=b"{}", url=""
+        )
+        self.assertTrue(ok)
+        self.assertEqual(code, 200)
+        bad, _, bad_code = p.verify_webhook(
+            method="POST", headers={"X-Webhook-Secret": "wrong"}, args={}, raw_body=b"{}", url=""
+        )
+        self.assertFalse(bad)
+        self.assertEqual(bad_code, 401)
+
+        # Ignore non-message events, fromMe, and groups
+        self.assertEqual(p.parse_webhook(form_data={}, json_data={"event": "session.status", "payload": {}}), [])
+        self.assertEqual(
+            p.parse_webhook(
+                form_data={},
+                json_data={"event": "message", "payload": {"id": "1", "fromMe": True, "from": "919876543210@c.us", "body": "x"}},
+            ),
+            [],
+        )
+        self.assertEqual(
+            p.parse_webhook(
+                form_data={},
+                json_data={"event": "message", "payload": {"id": "2", "fromMe": False, "from": "12036300@g.us", "body": "grp"}},
+            ),
+            [],
+        )
+
+        # Parse inbound media webhook (rewriting internal :3000 file URL to configured :3005)
+        img_payload = {
+            "event": "message",
+            "session": "default",
+            "payload": {
+                "id": "false_919876543210@c.us_ABC",
+                "from": "919876543210@c.us",
+                "fromMe": False,
+                "body": "aadhaar",
+                "hasMedia": True,
+                "media": {
+                    "url": "http://localhost:3000/api/files/default/abc.png",
+                    "mimetype": "image/png",
+                    "filename": "abc.png",
+                },
+            },
+        }
+        msgs = p.parse_webhook(form_data={}, json_data=img_payload)
+        self.assertEqual(len(msgs), 1)
+        self.assertEqual(msgs[0].phone, "+919876543210")
+        self.assertEqual(msgs[0].msg_type, "image")
+
+        fail_resp = MagicMock(status_code=503, text="busy")
+        good_resp = MagicMock(status_code=200, content=b"WAHA_PNG", headers={"Content-Type": "image/png"})
+        with patch("p1_bot_core.providers.requests.get", side_effect=[fail_resp, good_resp]) as m_get:
+            saved = p.download_media(msgs[0].media, self.media_store, msgs[0].phone, msgs[0].message_id)
+            self.assertEqual(m_get.call_count, 2)
+            self.assertTrue(m_get.call_args[0][0].startswith("http://localhost:3005/api/files/"))
+            self.assertEqual(m_get.call_args[1]["headers"]["X-Api-Key"], "waha-key-1")
+            self.assertEqual(Path(saved.local_path).read_bytes(), b"WAHA_PNG")
+
+        # Outbound sendText and Flask /webhook/waha route
+        ok_resp = MagicMock(status_code=201, content=b"{}")
+        ok_resp.json.return_value = {"id": "waha-out-1"}
+        app = create_app(settings=self.cfg)
+        try:
+            client = app.test_client()
+            with patch("p1_bot_core.providers.requests.post", return_value=ok_resp) as m_post:
+                r = client.post(
+                    "/webhook/waha",
+                    headers={"X-Webhook-Secret": "waha-wh-sec"},
+                    json={
+                        "event": "message",
+                        "session": "default",
+                        "payload": {"id": "waha-in-1", "from": "919876543210@c.us", "fromMe": False, "body": "hi", "hasMedia": False},
+                    },
+                )
+                self.assertEqual(r.status_code, 200)
+                self.assertEqual(r.get_json()["results"][0]["stage"], "selecting_scheme")
+                self.assertIn("/api/sendText", m_post.call_args[0][0])
+                self.assertEqual(m_post.call_args[1]["headers"]["X-Api-Key"], "waha-key-1")
         finally:
             app.extensions["p1"]["store"].close()
 

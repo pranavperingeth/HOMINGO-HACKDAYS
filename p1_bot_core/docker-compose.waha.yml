@@ -1,0 +1,27 @@
+services:
+  waha:
+    image: ${WAHA_IMAGE:-devlikeapro/waha:arm}
+    container_name: homingo_waha
+    restart: unless-stopped
+    ports:
+      - "3005:3000"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    environment:
+      - WAHA_API_KEY=${WAHA_API_KEY:-homingo-waha-key}
+      - WAHA_DASHBOARD_ENABLED=true
+      - WAHA_DASHBOARD_USERNAME=${WAHA_DASHBOARD_USERNAME:-homingo}
+      - WAHA_DASHBOARD_PASSWORD=${WAHA_DASHBOARD_PASSWORD:-homingo-waha-pass}
+      - WHATSAPP_SWAGGER_USERNAME=${WAHA_DASHBOARD_USERNAME:-homingo}
+      - WHATSAPP_SWAGGER_PASSWORD=${WAHA_DASHBOARD_PASSWORD:-homingo-waha-pass}
+      - WAHA_SWAGGER_ENABLED=true
+      - WHATSAPP_DEFAULT_ENGINE=WEBJS
+      - WHATSAPP_START_SESSION=default
+      - WHATSAPP_HOOK_URL=http://host.docker.internal:5001/webhook/waha
+      - WHATSAPP_HOOK_EVENTS=message
+      - WHATSAPP_FILES_URL=http://localhost:3005
+    volumes:
+      - waha_sessions:/app/.sessions
+
+volumes:
+  waha_sessions:

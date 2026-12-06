@@ -8,10 +8,10 @@ Owns the WhatsApp transport layer, persistent per-citizen session state (keyed b
 - `session_store.py`: Thread-safe SQLite persistence (`sessions`, atomic `dedup_events`, `notification_log`) + per-phone locks.
 - `media.py`: Safe local media persistence under `media_store/` with MIME-to-extension mapping and size limits.
 - `formatting.py`: WhatsApp formatting, Meta/Evolution interactive button/list payloads, numbered fallback, and numeric/label reply resolution.
-- `providers.py`: `EvolutionAPIProvider`, `MockWhatsAppProvider`, `TwilioWhatsAppProvider`, and `MetaCloudProvider` (webhook verification, parsing, media download with retries, outbound send with retries).
+- `providers.py`: `WAHAProvider`, `EvolutionAPIProvider`, `MockWhatsAppProvider`, `TwilioWhatsAppProvider`, and `MetaCloudProvider` (webhook verification, parsing, media download with retries, outbound send with retries).
 - `agent_bridge.py`: Pluggable P2 connector (`P2_AGENT_URL`, `P2_AGENT_MODULE`, or `LocalP3DemoAgent` wired directly to `p3_documents/api.py`).
 - `router.py`: `BotRouter`, `ProactiveNotifier` (P4 status updates), and `ReminderService` (mid-flow silence detection & resume).
-- `app.py`: Flask HTTP server exposing `/webhook/evolution`, `/webhook/twilio`, `/webhook/meta`, `/webhook/mock`, `/events/status-update`, `/admin/run-reminders`, `/admin/sessions/<phone>`, and `/health`.
+- `app.py`: Flask HTTP server exposing `/webhook/waha`, `/webhook/evolution`, `/webhook/twilio`, `/webhook/meta`, `/webhook/mock`, `/events/status-update`, `/admin/run-reminders`, `/admin/sessions/<phone>`, and `/health`.
 - `cli_demo.py`: Interactive terminal WhatsApp simulator and Day-1 media smoke check.
 
 ## Quickstart
@@ -35,7 +35,20 @@ python3 -m p1_bot_core.app
 
 ## Connecting WhatsApp
 
-### Option A (Primary): Evolution API v2
+### Option A (Recommended): WAHA (WhatsApp HTTP API)
+```bash
+docker compose -f p1_bot_core/docker-compose.waha.yml up -d
+# Check `docker logs homingo_waha` for the generated dashboard password, then open
+# http://localhost:3005/dashboard (username: admin) to scan the WhatsApp QR code
+
+export WHATSAPP_PROVIDER=waha
+export WAHA_API_URL=http://localhost:3005
+export WAHA_API_KEY=homingo-waha-key
+export WAHA_SESSION=default
+python3 -m p1_bot_core.app
+```
+
+### Option B: Evolution API v2
 ```bash
 export WHATSAPP_PROVIDER=evolution
 export EVOLUTION_API_URL=http://localhost:8080

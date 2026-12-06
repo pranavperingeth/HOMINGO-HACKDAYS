@@ -15,6 +15,7 @@ from p1_bot_core.providers import (
     MetaCloudProvider,
     MockWhatsAppProvider,
     TwilioWhatsAppProvider,
+    WAHAProvider,
     WhatsAppProvider,
     create_provider,
 )
@@ -59,6 +60,7 @@ def create_app(
     reminders = ReminderService(settings=cfg, provider=active_provider, store=store)
 
     # Allow provider-specific webhook routes to parse payloads even when primary provider differs
+    waha_helper = active_provider if isinstance(active_provider, WAHAProvider) else WAHAProvider(cfg)
     evolution_helper = active_provider if isinstance(active_provider, EvolutionAPIProvider) else EvolutionAPIProvider(cfg)
     twilio_helper = active_provider if isinstance(active_provider, TwilioWhatsAppProvider) else TwilioWhatsAppProvider(cfg)
     meta_helper = active_provider if isinstance(active_provider, MetaCloudProvider) else MetaCloudProvider(cfg)
@@ -111,6 +113,22 @@ def create_app(
             return jsonify({"status": "error", "error": body}), status
 
         messages = meta_helper.parse_webhook(form_data={}, json_data=request.get_json(silent=True))
+        results = [router.process_message(msg) for msg in messages]
+        return jsonify({"status": "ok", "results": results}), 200
+
+    @app.post("/webhook/waha")
+    def webhook_waha():
+        ok, body, status = waha_helper.verify_webhook(
+            method="POST",
+            headers=dict(request.headers),
+            args=dict(request.args),
+            raw_body=request.get_data(),
+            url=request.url,
+        )
+        if not ok:
+            return jsonify({"status": "error", "error": body}), status
+
+        messages = waha_helper.parse_webhook(form_data={}, json_data=request.get_json(silent=True))
         results = [router.process_message(msg) for msg in messages]
         return jsonify({"status": "ok", "results": results}), 200
 

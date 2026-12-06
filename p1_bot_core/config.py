@@ -45,6 +45,15 @@ class Settings:
         default_factory=lambda: os.getenv("EVOLUTION_IGNORE_GROUPS", "true").lower() == "true"
     )
 
+    # WAHA (WhatsApp HTTP API - devlikeapro/waha)
+    waha_api_url: str = field(default_factory=lambda: os.getenv("WAHA_API_URL", "http://localhost:3005"))
+    waha_api_key: str = field(default_factory=lambda: os.getenv("WAHA_API_KEY", ""))
+    waha_session: str = field(default_factory=lambda: os.getenv("WAHA_SESSION", "default"))
+    waha_webhook_secret: str = field(default_factory=lambda: os.getenv("WAHA_WEBHOOK_SECRET", ""))
+    waha_ignore_groups: bool = field(
+        default_factory=lambda: os.getenv("WAHA_IGNORE_GROUPS", "true").lower() == "true"
+    )
+
     # P2 Conversation AI bridge
     p2_agent_url: str = field(default_factory=lambda: os.getenv("P2_AGENT_URL", ""))
     p2_agent_module: str = field(default_factory=lambda: os.getenv("P2_AGENT_MODULE", ""))

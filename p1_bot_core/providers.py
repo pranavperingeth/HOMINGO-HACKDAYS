@@ -833,9 +833,205 @@ class EvolutionAPIProvider(WhatsAppProvider):
         )
 
 
+class WAHAProvider(WhatsAppProvider):
+    """WAHA (WhatsApp HTTP API - devlikeapro/waha) provider."""
+
+    name = "waha"
+
+    def __init__(self, settings: Settings):
+        self.settings = settings
+
+    def verify_webhook(
+        self, *, method: str, headers: dict[str, str], args: dict[str, str], raw_body: bytes, url: str
+    ) -> tuple[bool, str | None, int]:
+        secret = self.settings.waha_webhook_secret
+        if not secret:
+            return True, None, 200
+        provided = (
+            headers.get("X-Webhook-Secret")
+            or headers.get("x-webhook-secret")
+            or headers.get("X-Api-Key")
+            or headers.get("x-api-key")
+            or ""
+        )
+        if not provided or not hmac.compare_digest(provided, secret):
+            return False, "Invalid WAHA webhook secret", 401
+        return True, None, 200
+
+    def parse_webhook(self, *, form_data: dict[str, Any], json_data: dict[str, Any] | None) -> list[IncomingMessage]:
+        payload = json_data or {}
+        if not payload:
+            return []
+        event = str(payload.get("event") or "").strip().lower()
+        if event and event != "message":
+            return []
+
+        msg = payload.get("payload") or {}
+        if not isinstance(msg, dict) or msg.get("fromMe"):
+            return []
+
+        raw_from = str(msg.get("from") or "")
+        if self.settings.waha_ignore_groups and (
+            "@g.us" in raw_from or raw_from == "status@broadcast" or "@newsletter" in raw_from
+        ):
+            return []
+
+        alt_jid = (((msg.get("_data") or {}).get("key") or {}).get("remoteJidAlt")) if raw_from.endswith("@lid") else None
+        jid = str(alt_jid or raw_from)
+        phone_digits = jid.split("@", 1)[0].split(":", 1)[0]
+        phone = normalize_phone(phone_digits)
+        if not phone:
+            return []
+
+        msg_id = str(msg.get("id") or uuid.uuid4().hex)
+        text = str(msg.get("body") or "").strip()
+        media = None
+        norm_type = "text"
+
+        if msg.get("hasMedia") and isinstance(msg.get("media"), dict):
+            m = msg["media"]
+            mime = str(m.get("mimetype") or "image/jpeg").split(";")[0].strip().lower()
+            media = MediaAttachment(
+                media_id=msg_id,
+                url=m.get("url"),
+                mime_type=mime,
+                filename=m.get("filename"),
+            )
+            if mime in SUPPORTED_INBOUND_MIMES:
+                norm_type = "image"
+            elif mime.startswith("audio/"):
+                norm_type = "audio"
+            else:
+                norm_type = "unsupported"
+
+        return [
+            IncomingMessage(
+                message_id=msg_id,
+                provider=self.name,
+                phone=phone,
+                msg_type=norm_type,
+                text=text,
+                media=media,
+                raw_payload=payload,
+            )
+        ]
+
+    def _base_url(self) -> str:
+        base = (self.settings.waha_api_url or "").rstrip("/")
+        if not base:
+            raise PermanentError("WAHA_API_URL is required")
+        return base
+
+    def _headers(self) -> dict[str, str]:
+        headers = {"Content-Type": "application/json", "Accept": "application/json"}
+        if self.settings.waha_api_key:
+            headers["X-Api-Key"] = self.settings.waha_api_key
+        return headers
+
+    def _chat_id(self, phone: str) -> str:
+        return f"{normalize_phone(phone).lstrip('+')}@c.us"
+
+    def _post_waha(self, path: str, payload: dict[str, Any], op_name: str) -> dict[str, Any]:
+        url = f"{self._base_url()}/{path.lstrip('/')}"
+        headers = self._headers()
+
+        def _post() -> dict[str, Any]:
+            resp = requests.post(url, json=payload, headers=headers, timeout=self.settings.http_timeout_seconds)
+            raise_for_http_status(resp, op_name)
+            return resp.json() if resp.content else {}
+
+        return retry_with_backoff(
+            _post,
+            max_attempts=self.settings.retry_max_attempts,
+            base_delay=self.settings.retry_base_delay_seconds,
+            logger=log,
+            op_name=op_name,
+        )
+
+    def send_text(self, to: str, text: str, buttons: list[QuickReplyButton] | None = None) -> str:
+        body = format_buttons_as_text(text, buttons or []) if buttons else text
+        res = self._post_waha(
+            "api/sendText",
+            {
+                "session": self.settings.waha_session or "default",
+                "chatId": self._chat_id(to),
+                "text": body,
+            },
+            "WAHA sendText",
+        )
+        return str((res.get("id") or (res.get("_data") or {}).get("id") or ""))
+
+    def send_image(self, to: str, image_path_or_url: str, caption: str | None = None) -> str:
+        if image_path_or_url.startswith(("http://", "https://")):
+            filename = Path(image_path_or_url.split("?", 1)[0]).name or "image.jpg"
+            mime = mimetypes.guess_type(filename)[0] or "image/jpeg"
+            file_obj: dict[str, Any] = {"mimetype": mime, "url": image_path_or_url, "filename": filename}
+        else:
+            src = Path(image_path_or_url)
+            if not src.exists():
+                raise PermanentError(f"Image file not found: {src}")
+            mime = mimetypes.guess_type(src.name)[0] or "image/jpeg"
+            file_obj = {
+                "mimetype": mime,
+                "filename": src.name,
+                "data": base64.b64encode(src.read_bytes()).decode("ascii"),
+            }
+
+        res = self._post_waha(
+            "api/sendImage",
+            {
+                "session": self.settings.waha_session or "default",
+                "chatId": self._chat_id(to),
+                "file": file_obj,
+                "caption": caption or "",
+            },
+            "WAHA sendImage",
+        )
+        return str((res.get("id") or (res.get("_data") or {}).get("id") or ""))
+
+    def _resolve_media_url(self, raw_url: str) -> str:
+        from urllib.parse import urlparse, urlunparse
+
+        parsed = urlparse(raw_url)
+        if "/api/files/" in parsed.path:
+            base = urlparse(self._base_url())
+            return urlunparse((base.scheme, base.netloc, parsed.path, parsed.params, parsed.query, ""))
+        return raw_url
+
+    def download_media(self, media: MediaAttachment, media_store: MediaStore, phone: str, message_id: str) -> MediaAttachment:
+        if not media.url:
+            raise PermanentError("WAHA media attachment missing URL")
+        target_url = self._resolve_media_url(media.url)
+        headers = {"X-Api-Key": self.settings.waha_api_key} if self.settings.waha_api_key else {}
+
+        def _download() -> tuple[bytes, str | None]:
+            resp = requests.get(target_url, headers=headers, timeout=self.settings.http_timeout_seconds)
+            raise_for_http_status(resp, "WAHA media download")
+            return resp.content, resp.headers.get("Content-Type")
+
+        content, ct = retry_with_backoff(
+            _download,
+            max_attempts=self.settings.retry_max_attempts,
+            base_delay=self.settings.retry_base_delay_seconds,
+            logger=log,
+            op_name="WAHA media download",
+        )
+        return media_store.save_bytes(
+            phone=phone,
+            message_id=message_id,
+            data=content,
+            mime_type=media.mime_type or ct,
+            media_id=media.media_id,
+            url=target_url,
+            original_filename=media.filename,
+        )
+
+
 def create_provider(settings: Settings) -> WhatsAppProvider:
     """Instantiate the configured WhatsAppProvider."""
     name = (settings.provider or "mock").lower()
+    if name == "waha":
+        return WAHAProvider(settings)
     if name == "evolution":
         return EvolutionAPIProvider(settings)
     if name == "twilio":
@@ -845,5 +1041,5 @@ def create_provider(settings: Settings) -> WhatsAppProvider:
     if name == "mock":
         return MockWhatsAppProvider(settings)
     raise ValueError(
-        f"Unsupported WHATSAPP_PROVIDER={settings.provider!r}; expected 'mock', 'evolution', 'twilio', or 'meta'"
+        f"Unsupported WHATSAPP_PROVIDER={settings.provider!r}; expected 'mock', 'waha', 'evolution', 'twilio', or 'meta'"
     )
