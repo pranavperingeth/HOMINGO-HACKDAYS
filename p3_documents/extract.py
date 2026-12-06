@@ -159,24 +159,70 @@ def parse_json(text):
     return json.loads(text[a:b + 1])
 
 
+def _prepare_media_bytes(path):
+    mt = mimetypes.guess_type(path)[0] or "image/jpeg"
+    if mt == "application/pdf":
+        return mt, Path(path).read_bytes()
+    try:
+        _, raw_bytes = preprocess_image(path)
+        return "image/jpeg", raw_bytes
+    except Exception:
+        return mt, Path(path).read_bytes()
+
+
+def _call_gemini(path, prompt):
+    """Send the document + prompt directly to Google Gemini REST API."""
+    import time
+    import requests
+
+    key = os.getenv("GEMINI_API_KEY")
+    model = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
+    mt, raw_bytes = _prepare_media_bytes(path)
+    b64 = base64.standard_b64encode(raw_bytes).decode()
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+    payload = {
+        "systemInstruction": {"parts": [{"text": SYSTEM}]},
+        "contents": [{
+            "role": "user",
+            "parts": [
+                {"inline_data": {"mime_type": mt, "data": b64}},
+                {"text": prompt},
+            ],
+        }],
+        "generationConfig": {
+            "temperature": 0,
+            "maxOutputTokens": 2048,
+            "responseMimeType": "application/json",
+        },
+    }
+    resp = None
+    for attempt in range(4):
+        resp = requests.post(url, headers={"x-goog-api-key": key}, json=payload, timeout=30)
+        if resp.status_code in (429, 503) and attempt < 3:
+            time.sleep(2.5 * (attempt + 1))
+            continue
+        break
+    assert resp is not None
+    resp.raise_for_status()
+    data = resp.json()
+    parts = (((data.get("candidates") or [{}])[0]).get("content") or {}).get("parts") or []
+    return "".join(p.get("text", "") for p in parts if not p.get("thought"))
+
+
 def _call_llm(path, prompt):
-    """Send the document + prompt to a vision model through OpenRouter (OpenAI-compatible API)."""
+    """Send the document + prompt to Gemini (if GEMINI_API_KEY is set) or OpenRouter."""
+    if os.getenv("GEMINI_API_KEY") and os.getenv("DOCS_LLM_PROVIDER", "").lower() != "openrouter":
+        return _call_gemini(path, prompt)
+
     from openai import OpenAI
     key = os.getenv("OPENROUTER_API_KEY")
     if not key:
-        raise RuntimeError("OPENROUTER_API_KEY is not set")
-    mt = mimetypes.guess_type(path)[0] or "image/jpeg"
+        raise RuntimeError("OPENROUTER_API_KEY or GEMINI_API_KEY is required")
+    mt, raw_bytes = _prepare_media_bytes(path)
+    data_url = f"data:{mt};base64,{base64.standard_b64encode(raw_bytes).decode()}"
     if mt == "application/pdf":
-        data = base64.standard_b64encode(Path(path).read_bytes()).decode()
-        data_url = f"data:{mt};base64,{data}"
         block = {"type": "file", "file": {"filename": Path(path).name, "file_data": data_url}}
     else:
-        try:
-            _, raw_bytes = preprocess_image(path)
-            mt = "image/jpeg"
-        except Exception:
-            raw_bytes = Path(path).read_bytes()
-        data_url = f"data:{mt};base64,{base64.standard_b64encode(raw_bytes).decode()}"
         block = {"type": "image_url", "image_url": {"url": data_url}}
     client = OpenAI(base_url=OPENROUTER_BASE_URL, api_key=key)
     resp = client.chat.completions.create(

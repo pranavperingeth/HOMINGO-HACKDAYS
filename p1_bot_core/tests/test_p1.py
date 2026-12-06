@@ -653,6 +653,45 @@ class TestEndToEndBotRouterAndPhase2(unittest.TestCase):
         self.assertEqual(meta_post.status_code, 200)
         self.assertEqual(meta_post.get_json()["results"][0]["stage"], "collecting_documents")
 
+    def test_chat_simulator_and_sample_and_multipart_uploads(self):
+        import io
+
+        chat = self.client.get("/chat")
+        self.assertEqual(chat.status_code, 200)
+        self.assertIn("Kerala Citizen Scheme Bot", chat.get_data(as_text=True))
+
+        samples = self.client.get("/admin/samples")
+        self.assertEqual(samples.status_code, 200)
+        self.assertIn("student_aadhaar_id.png", samples.get_json()["samples"])
+
+        phone = "+919777766666"
+        self._post_mock({"message_id": "cs1", "phone": phone, "type": "text", "text": "SCH-PENSION"})
+        r_sample = self._post_mock({"message_id": "cs2", "phone": phone, "sample_file": "senior_aadhaar_id.png"})
+        self.assertEqual(r_sample["results"][0]["status"], "ok")
+        self.assertIn("income certificate", r_sample["outbox"][0]["text"].lower())
+
+        # Path traversal in sample_file is rejected
+        bad_sample = self.client.post("/webhook/mock", json={"phone": phone, "sample_file": "../config.py"})
+        self.assertEqual(bad_sample.status_code, 400)
+
+        # Multipart file upload stores attachment and routes to P3/P2
+        r_file = self.client.post(
+            "/webhook/mock",
+            data={"phone": phone, "message_id": "cs3", "file": (io.BytesIO(b"FAKEIMG"), "doc.png")},
+            content_type="multipart/form-data",
+        )
+        self.assertEqual(r_file.status_code, 200)
+        self.assertEqual(len(r_file.get_json()["outbox"]), 1)
+
+        # Outbox filter & session reset
+        out_filtered = self.client.get(f"/admin/outbox?phone={phone}", headers={"X-Webhook-Secret": "p4-secret"})
+        self.assertEqual(out_filtered.status_code, 200)
+        self.assertTrue(all(m["to"] == phone for m in out_filtered.get_json()["outbox"]))
+
+        rst = self.client.post(f"/admin/reset/{phone}", headers={"X-Webhook-Secret": "p4-secret"})
+        self.assertEqual(rst.status_code, 200)
+        self.assertEqual(self.p1["store"].get(phone).stage, "idle")
+
 
 if __name__ == "__main__":
     unittest.main()

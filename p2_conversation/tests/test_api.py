@@ -811,6 +811,95 @@ class TestConversationFlow(unittest.TestCase):
         self.assertEqual(accepted["session_updates"]["pending_doc_type"], "income_certificate")
         self.assertIn("Anjana S Menon", accepted["session_updates"]["doc_context"]["verified"]["marksheet"]["name"])
 
+    def test_second_request_after_ineligible_or_submitted_does_not_loop(self):
+        # Fallback from ineligible clears stale scheme_id and allows picking Senior Pension
+        stale = self._payload(stage="ineligible", scheme_id="SCH-GIRL", text="choose scheme")
+        prompt = handle_payload(stale)
+        self.assertEqual(prompt["session_updates"]["stage"], "selecting_scheme")
+        self.assertIsNone(prompt["session_updates"]["scheme_id"])
+
+        pick_pension = handle_payload(
+            self._payload(stage="selecting_scheme", scheme_id="SCH-GIRL", text="Senior Pension", button_id="SCH-PENSION")
+        )
+        self.assertEqual(pick_pension["session_updates"]["stage"], "eligibility_check")
+        self.assertEqual(pick_pension["session_updates"]["scheme_id"], "SCH-PENSION")
+
+        # After submission, saying "hi" or picking another scheme starts a fresh application
+        sub_hi = self._payload(stage="submitted", scheme_id="SCH-GIRL", text="hi")
+        sub_hi["session"]["application_id"] = "APP-1"
+        fresh = handle_payload(sub_hi)
+        self.assertEqual(fresh["session_updates"]["stage"], "selecting_scheme")
+        self.assertIsNone(fresh["session_updates"]["scheme_id"])
+        self.assertIsNone(fresh["session_updates"]["application_id"])
+
+    def test_gemini_nlu_extracts_malayalam_scheme_and_multi_fields(self):
+        from unittest.mock import MagicMock
+
+        mock_resp = MagicMock(status_code=200)
+        mock_resp.json.return_value = {
+            "candidates": [{
+                "content": {
+                    "parts": [{
+                        "text": (
+                            '{"language":"ml","intent":"select_scheme","scheme_id":"SCH-MERIT",'
+                            '"extracted_details":{"name":"Anjali S Menon","dob":"2007-04-12","state":"Kerala","annual_income":180000,"marks_percentage":null,"gender":"Female"},'
+                            '"corrected_value":null,"answer_to_user_question":null}'
+                        )
+                    }]
+                }
+            }]
+        }
+        trans_resp = MagicMock(status_code=200)
+        trans_resp.json.return_value = {
+            "candidates": [{"content": {"parts": [{"text": "നിങ്ങളുടെ മാർക്ക് ശതമാനം എത്രയാണ്?"}]}}]
+        }
+        with patch.dict(os.environ, {"GEMINI_API_KEY": "test-key", "P2_USE_LLM": "true"}):
+            with patch("p2_conversation.llm.requests.post", side_effect=[mock_resp, trans_resp]):
+                reply = handle_payload(self._payload(text="എന്റെ മകൾക്ക് സ്കോളർഷിപ്പ് വേണം"))
+
+        self.assertEqual(reply["session_updates"]["scheme_id"], "SCH-MERIT")
+        self.assertEqual(reply["session_updates"]["language"], "ml")
+        self.assertEqual(reply["session_updates"]["applicant_details"]["annual_income"], 180000)
+        self.assertIn("മാർക്ക്", reply["text"])
+
+    def test_documents_verified_allows_checking_eligibility_to_submit(self):
+        payload = self._payload(
+            stage="documents_verified",
+            scheme_id="SCH-PENSION",
+            details={"name": "Gopalan Nair", "dob": "1955-08-03", "state": "Kerala", "annual_income": 60000},
+            button_id="CHECK_ELIGIBILITY",
+        )
+        payload["session"]["doc_context"] = {
+            "verified": {"aadhaar_id": {}, "income_certificate": {}, "bank_passbook": {}}
+        }
+        tools = FakeP4Tools()
+        with patch.dict(os.environ, {"DOCS_EXTRACTOR": "mock"}):
+            reply = handle_payload(payload, tools)
+        self.assertEqual(reply["session_updates"]["stage"], "eligible_documents_verified")
+        self.assertEqual(reply["buttons"][0]["id"], "SUBMIT_APPLICATION")
+
+    def test_first_document_rejects_name_and_dob_mismatch_against_applicant_details(self):
+        payload = self._document_payload(
+            stage="eligible_collecting_documents",
+            scheme_id="SCH-MERIT",
+            doc_type="aadhaar_id",
+            path=SAMPLES / "student_aadhaar_id.png",
+        )
+        payload["session"]["applicant_details"] = {
+            "name": "Souparnika V P",
+            "dob": "2007-03-17",
+            "state": "Kerala",
+            "annual_income": 120000,
+            "marks_percentage": 99.9,
+        }
+        with patch.dict(os.environ, {"DOCS_EXTRACTOR": "mock"}):
+            reply = handle_payload(payload)
+        self.assertEqual(reply["session_updates"]["stage"], "eligible_collecting_documents")
+        self.assertEqual(reply["session_updates"]["pending_doc_type"], "aadhaar_id")
+        self.assertIn("Souparnika V P", reply["text"])
+        self.assertIn("Anjali S Menon", reply["text"])
+        self.assertNotIn("doc_context", reply["session_updates"])
+
 
 if __name__ == "__main__":
     unittest.main()

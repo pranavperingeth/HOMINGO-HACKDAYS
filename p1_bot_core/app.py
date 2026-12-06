@@ -1,14 +1,18 @@
 """Flask HTTP server exposing WhatsApp webhooks, P4 proactive event hook, and reminder endpoints."""
 import hmac
 import logging
+import os
+from pathlib import Path
 import threading
 import time
 from typing import Any
+import uuid
 
-from flask import Flask, Response, jsonify, request
+from flask import Flask, Response, jsonify, render_template_string, request
 
 from p1_bot_core.agent_bridge import AgentBridge, AgentCallable
-from p1_bot_core.config import Settings
+from p1_bot_core.chat_ui import CHAT_HTML
+from p1_bot_core.config import REPO_ROOT, Settings
 from p1_bot_core.media import MediaStore
 from p1_bot_core.providers import (
     EvolutionAPIProvider,
@@ -19,11 +23,26 @@ from p1_bot_core.providers import (
     WhatsAppProvider,
     create_provider,
 )
-from p1_bot_core.reliability import configure_logging
+from p1_bot_core.reliability import configure_logging, normalize_phone
 from p1_bot_core.router import BotRouter, ProactiveNotifier, ReminderService
 from p1_bot_core.session_store import SessionStore
 
 log = logging.getLogger("p1_bot_core.app")
+
+
+def _load_dotenv() -> None:
+    env_file = REPO_ROOT / ".env"
+    if not env_file.is_file():
+        return
+    for raw in env_file.read_text(encoding="utf-8").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        k, v = line.split("=", 1)
+        k = k.strip()
+        v = v.strip().strip('"').strip("'")
+        if k and v:
+            os.environ.setdefault(k, v)
 
 
 def _check_internal_secret(settings: Settings) -> tuple[bool, tuple[Any, int] | None]:
@@ -149,14 +168,59 @@ def create_app(
         results = [router.process_message(msg) for msg in messages]
         return jsonify({"status": "ok", "results": results}), 200
 
+    @app.get("/chat")
+    def chat_simulator():
+        p4_url = os.getenv("P4_SERVICE_URL", "http://localhost:5004")
+        return render_template_string(CHAT_HTML, p4_url=p4_url)
+
+    @app.get("/admin/samples")
+    def admin_samples():
+        samples_dir = (REPO_ROOT / "p3_documents" / "samples").resolve()
+        if not samples_dir.exists():
+            return jsonify({"samples": []}), 200
+        names = sorted(
+            p.name
+            for p in samples_dir.iterdir()
+            if p.is_file() and p.suffix.lower() in (".png", ".jpg", ".jpeg", ".webp")
+        )
+        return jsonify({"samples": names}), 200
+
     @app.post("/webhook/mock")
     def webhook_mock():
-        payload = request.get_json(silent=True) or dict(request.form)
+        payload = dict(request.get_json(silent=True) or request.form or {})
+        if not payload.get("message_id"):
+            payload["message_id"] = f"mock-{uuid.uuid4().hex[:12]}"
+
+        if "file" in request.files and request.files["file"].filename:
+            f = request.files["file"]
+            phone = normalize_phone(str(payload.get("phone") or payload.get("from") or ""))
+            if phone:
+                att = media_store.save_bytes(
+                    phone=phone,
+                    message_id=str(payload["message_id"]),
+                    data=f.read(),
+                    mime_type=f.mimetype,
+                    original_filename=f.filename,
+                )
+                payload["type"] = "image"
+                payload["local_path"] = att.local_path
+                payload["mime_type"] = att.mime_type
+                payload["filename"] = att.filename
+        elif payload.get("sample_file"):
+            samples_dir = (REPO_ROOT / "p3_documents" / "samples").resolve()
+            candidate = (samples_dir / str(payload["sample_file"])).resolve()
+            if candidate.parent != samples_dir or not candidate.is_file():
+                return jsonify({"status": "error", "error": "Invalid sample_file"}), 400
+            payload["type"] = "image"
+            payload["local_path"] = str(candidate)
+            payload["filename"] = candidate.name
+
+        before = len(active_provider.outbox) if isinstance(active_provider, MockWhatsAppProvider) else 0
         messages = mock_helper.parse_webhook(form_data=dict(request.form), json_data=payload)
         results = [router.process_message(msg) for msg in messages]
         resp: dict[str, Any] = {"status": "ok", "results": results}
         if isinstance(active_provider, MockWhatsAppProvider):
-            resp["outbox"] = active_provider.outbox[-len(results or [1]):]
+            resp["outbox"] = active_provider.outbox[before:]
         return jsonify(resp), 200
 
     @app.post("/events/status-update")
@@ -186,6 +250,16 @@ def create_app(
             return jsonify({"status": "not_found"}), 404
         return jsonify(sess.to_dict()), 200
 
+    @app.post("/admin/reset/<phone>")
+    def admin_reset_session(phone: str):
+        ok, err_resp = _check_internal_secret(cfg)
+        if not ok:
+            return err_resp
+        sess = store.reset(phone)
+        if isinstance(active_provider, MockWhatsAppProvider):
+            active_provider.outbox = [m for m in active_provider.outbox if m.get("to") != sess.phone]
+        return jsonify({"status": "reset", "phone": sess.phone}), 200
+
     @app.get("/admin/outbox")
     def admin_outbox():
         ok, err_resp = _check_internal_secret(cfg)
@@ -193,7 +267,12 @@ def create_app(
             return err_resp
         if not isinstance(active_provider, MockWhatsAppProvider):
             return jsonify({"status": "unavailable", "reason": "Outbox is only recorded in mock provider mode"}), 400
-        return jsonify({"outbox": active_provider.outbox}), 200
+        phone = request.args.get("phone")
+        items = active_provider.outbox
+        if phone:
+            norm = normalize_phone(phone)
+            items = [m for m in items if m.get("to") == norm]
+        return jsonify({"outbox": items}), 200
 
     if cfg.enable_reminder_worker:
         def _worker() -> None:
@@ -212,8 +291,7 @@ def create_app(
 
 
 if __name__ == "__main__":
-    import os
-
+    _load_dotenv()
     app = create_app()
     port = int(os.getenv("PORT", "5001"))
     app.run(host="0.0.0.0", port=port, debug=False)

@@ -60,11 +60,14 @@ def _validity(days):
 
 
 def reference_doc(context, expected_type):
-    """The already-verified document used as the identity anchor (ID first, else the first verified doc)."""
+    """The already-verified document used as the identity anchor (ID first, else the first verified doc, else applicant details)."""
     ver = (context or {}).get("verified", {})
     for t in ["aadhaar_id"] + [k for k in ver if k != "aadhaar_id"]:
         if t in ver and t != expected_type and ver[t].get("name"):
             return t, ver[t]
+    applicant = (context or {}).get("applicant") or {}
+    if applicant.get("name") or applicant.get("dob"):
+        return "applicant_details", applicant
     return None, None
 
 
@@ -107,13 +110,14 @@ def validate(extracted, expected_type, context=None, today=None, lang="en"):
                     earliest_text=fmt_date(earliest))
 
         ref_type, ref = reference_doc(context, expected_type)
-        if ref and val("name"):
-            ref_label = DOC_TYPES[ref_type]["label"]
-            sim = name_similarity(val("name"), ref["name"])
-            if sim < NAME_CONFIRM:
-                add("NAME_MISMATCH", "error", "name", name=val("name"), ref_name=ref["name"], ref_label=ref_label)
-            elif sim < NAME_OK and "name" not in confirmed:
-                add("NAME_CONFIRM", "confirm", "name", name=val("name"), ref_name=ref["name"], ref_label=ref_label)
+        if ref and (val("name") or val("dob")):
+            ref_label = DOC_TYPES[ref_type]["label"] if ref_type in DOC_TYPES else "application details"
+            if ref.get("name") and val("name"):
+                sim = name_similarity(val("name"), ref["name"])
+                if sim < NAME_CONFIRM:
+                    add("NAME_MISMATCH", "error", "name", name=val("name"), ref_name=ref["name"], ref_label=ref_label)
+                elif sim < NAME_OK and "name" not in confirmed:
+                    add("NAME_CONFIRM", "confirm", "name", name=val("name"), ref_name=ref["name"], ref_label=ref_label)
             if ref.get("dob") and val("dob") and ref["dob"] != val("dob"):
                 add("DOB_MISMATCH", "error", "dob", dob_text=fmt_date(val("dob")), ref_dob_text=fmt_date(ref["dob"]), ref_label=ref_label)
 

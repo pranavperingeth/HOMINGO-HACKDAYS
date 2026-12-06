@@ -174,10 +174,15 @@ class DepartmentService:
 
         details = dict(application.get("applicant_details") or {})
         extracted = dict(application.get("extracted_fields") or {})
-        # Enrich gender from verified Aadhaar ID if available
-        if "gender" not in details and isinstance(extracted.get("aadhaar_id"), dict):
-            if extracted["aadhaar_id"].get("gender"):
-                details["gender"] = extracted["aadhaar_id"]["gender"]
+        # Enrich and cross-check authoritative verified document values against declared details
+        if isinstance(extracted.get("aadhaar_id"), dict):
+            for k in ("dob", "gender"):
+                if extracted["aadhaar_id"].get(k) is not None:
+                    details[k] = extracted["aadhaar_id"][k]
+        if isinstance(extracted.get("income_certificate"), dict) and extracted["income_certificate"].get("annual_income") is not None:
+            details["annual_income"] = extracted["income_certificate"]["annual_income"]
+        if isinstance(extracted.get("marksheet"), dict) and extracted["marksheet"].get("percentage") is not None:
+            details["marks_percentage"] = extracted["marksheet"]["percentage"]
 
         tid = str((application.get("check_results") or {}).get("trace_id") or f"trc-{uuid.uuid4().hex[:10]}")
         eval_res = evaluate_scheme(scheme_id, details)

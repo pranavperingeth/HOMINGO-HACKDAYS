@@ -10,6 +10,7 @@ from flask import Flask, jsonify, request
 
 from p1_bot_core.config import REPO_ROOT, SCHEME_NAMES
 from p1_bot_core.models import CitizenSession, IncomingMessage
+from p2_conversation import llm as llm_layer
 from p2_conversation.messages import BUTTON_LABELS, render_button, render_buttons, render_message
 from p2_conversation import tools as p4_tool_module
 from p2_conversation.tools import P4Tools, ToolUnavailable
@@ -43,7 +44,7 @@ def _load_p3_api():
     p3_dir = str((REPO_ROOT / "p3_documents").resolve())
     if p3_dir not in sys.path:
         sys.path.insert(0, p3_dir)
-    if "DOCS_EXTRACTOR" not in os.environ and not os.getenv("OPENROUTER_API_KEY"):
+    if "DOCS_EXTRACTOR" not in os.environ and not os.getenv("OPENROUTER_API_KEY") and not os.getenv("GEMINI_API_KEY"):
         os.environ["DOCS_EXTRACTOR"] = "mock"
     return importlib.import_module("api")
 
@@ -272,7 +273,14 @@ def _start_document_check(
                     else render_message("DOCS_ONLY_COMPLETE", lang)
                 )
             ),
-            "buttons": [render_button("SUBMIT_APPLICATION", "SUBMIT", lang)] if eligibility_approved else [],
+            "buttons": (
+                [render_button("SUBMIT_APPLICATION", "SUBMIT", lang)]
+                if eligibility_approved
+                else [
+                    render_button("CHECK_ELIGIBILITY", "CHECK_ELIGIBILITY", lang),
+                    {"id": "NEW_APPLICATION", "title": "Start over"},
+                ]
+            ),
             "session_updates": {
                 "stage": "eligible_documents_verified" if eligibility_approved else "documents_verified",
                 "pending_doc_type": None,
@@ -400,11 +408,22 @@ def _submit_application(
     if not check["complete"]:
         return _start_document_check(p3, scheme_id, context, lang, eligibility_approved=True)
 
+    verified = context.get("verified") or {}
+    effective_details = dict(payload["session"].get("applicant_details") or {})
+    if isinstance(verified.get("aadhaar_id"), dict):
+        for k in ("dob", "gender"):
+            if verified["aadhaar_id"].get(k) is not None:
+                effective_details[k] = verified["aadhaar_id"][k]
+    if isinstance(verified.get("income_certificate"), dict) and verified["income_certificate"].get("annual_income") is not None:
+        effective_details["annual_income"] = verified["income_certificate"]["annual_income"]
+    if isinstance(verified.get("marksheet"), dict) and verified["marksheet"].get("percentage") is not None:
+        effective_details["marks_percentage"] = verified["marksheet"]["percentage"]
+
     try:
         eligibility_result = _run_eligibility_check(
             p4_tools,
             scheme_id,
-            payload["session"].get("applicant_details") or {},
+            effective_details,
         )
     except ToolUnavailable:
         return {
@@ -494,6 +513,16 @@ def _get_application_status(p4_tools: P4Tools, application_id: str, lang: str) -
     }
 
 
+def _doc_context_for_p3(context: dict[str, Any], details: dict[str, Any]) -> dict[str, Any]:
+    """Attach declared applicant identity so P3 catches mismatched documents on the very first upload."""
+    p3_ctx: dict[str, Any] = {"verified": dict((context or {}).get("verified") or {})}
+    if details.get("name") or details.get("dob"):
+        p3_ctx["applicant"] = {
+            k: details[k] for k in ("name", "dob") if details.get(k) is not None
+        }
+    return p3_ctx
+
+
 def _handle_document_result(
     p3: Any,
     result: dict[str, Any],
@@ -526,6 +555,10 @@ def _handle_document_result(
                     f"{result['citizen_message']}\n{next_check['citizen_message']}\n"
                     f"{render_message('DOCS_COMPLETE_NOT_ELIGIBLE', lang)}"
                 ),
+                "buttons": [
+                    render_button("CHECK_ELIGIBILITY", "CHECK_ELIGIBILITY", lang),
+                    {"id": "NEW_APPLICATION", "title": "Start over"},
+                ],
                 "session_updates": {
                     "stage": "documents_verified",
                     "doc_context": updated_context,
@@ -780,6 +813,22 @@ def _render_language_changed(
     }
 
 
+def _fresh_start_response(lang: str, text: str | None = None) -> dict[str, Any]:
+    return {
+        "text": text or render_message("WELCOME", lang),
+        "buttons": render_buttons(lang),
+        "session_updates": {
+            "stage": "selecting_scheme",
+            "scheme_id": None,
+            "applicant_details": {},
+            "doc_context": {"verified": {}},
+            "pending_doc_type": None,
+            "pending_validation_result": None,
+            "application_id": None,
+        },
+    }
+
+
 def _handle_payload(payload: dict[str, Any], p4_tools: P4Tools | None = None) -> dict[str, Any]:
     """Run the scheme-selection and eligibility-details conversation."""
     p4_tools = p4_tools or p4_tool_module.P4_TOOLS
@@ -789,9 +838,17 @@ def _handle_payload(payload: dict[str, Any], p4_tools: P4Tools | None = None) ->
     if not isinstance(lang, str) or not lang:
         lang = "en"
     text = str(message.get("text") or "")
+    norm = _normalized_phrase(text)
+    button_id = message.get("button_id")
     stage = session.get("stage", "idle")
     scheme_id = session.get("scheme_id")
     details = dict(session.get("applicant_details") or {})
+
+    if button_id == "NEW_APPLICATION" or norm in {"restart", "reset", "start over", "new application"}:
+        return _fresh_start_response(lang)
+
+    if stage in ("ineligible", "submitted") and norm in {"hi", "hello", "hey"}:
+        return _fresh_start_response(lang)
 
     if stage == "confirming_scheme_change":
         switch_choice = _last_scheme_switch_choice(session, "SWITCH")
@@ -848,13 +905,18 @@ def _handle_payload(payload: dict[str, Any], p4_tools: P4Tools | None = None) ->
                 }
             return _scheme_switch_confirmation(target_scheme, scheme_id, stage, lang)
 
-    if stage in ("idle", "selecting_scheme") and not scheme_id:
+    if stage in ("idle", "selecting_scheme"):
         selected = _scheme_from_message(message)
         if not selected:
             return {
                 "text": render_message("WELCOME", lang),
                 "buttons": render_buttons(lang),
-                "session_updates": {"stage": "selecting_scheme"},
+                "session_updates": {
+                    "stage": "selecting_scheme",
+                    "scheme_id": None,
+                    "pending_doc_type": None,
+                    "pending_validation_result": None,
+                },
             }
 
         _, question = _questions_for(selected, lang)[0]
@@ -969,7 +1031,7 @@ def _handle_payload(payload: dict[str, Any], p4_tools: P4Tools | None = None) ->
             media["local_path"],
             expected_type,
             scheme_id=scheme_id,
-            context=context,
+            context=_doc_context_for_p3(context, details),
             lang=lang,
         )
         return _handle_document_result(
@@ -1018,10 +1080,11 @@ def _handle_payload(payload: dict[str, Any], p4_tools: P4Tools | None = None) ->
             }
 
         corrected_value = None if button_id == "CONFIRM_YES" or answer in ("yes", "y", "same") else text
+        doc_ctx = session.get("doc_context") or {"verified": {}}
         result = p3.confirm_field(
             pending,
             field,
-            context=session.get("doc_context") or {"verified": {}},
+            context=_doc_context_for_p3(doc_ctx, details),
             corrected_value=corrected_value,
             lang=lang,
         )
@@ -1055,6 +1118,21 @@ def _handle_payload(payload: dict[str, Any], p4_tools: P4Tools | None = None) ->
             raise ValueError("Submitted session is missing application_id")
         if message.get("button_id") == "CHECK_STATUS" or text.strip().casefold() in ("status", "check status"):
             return _get_application_status(p4_tools, application_id, lang)
+        selected_new = _scheme_from_message(message)
+        if selected_new:
+            _, question = _questions_for(selected_new, lang)[0]
+            return {
+                "text": render_message("SCHEME_SELECTED", lang, scheme_name=SCHEME_NAMES[selected_new], question=question),
+                "session_updates": {
+                    "stage": "eligibility_check",
+                    "scheme_id": selected_new,
+                    "applicant_details": {},
+                    "doc_context": {"verified": {}},
+                    "pending_doc_type": None,
+                    "pending_validation_result": None,
+                    "application_id": None,
+                },
+            }
         return {
             "text": render_message("SUBMITTED", lang, application_id=application_id),
             "buttons": [render_button("CHECK_STATUS", "STATUS", lang)],
@@ -1062,16 +1140,116 @@ def _handle_payload(payload: dict[str, Any], p4_tools: P4Tools | None = None) ->
         }
 
     if stage == "documents_verified" and scheme_id:
+        context = session.get("doc_context") or {"verified": {}}
+        if button_id == "CHECK_ELIGIBILITY" or norm in {"check eligibility", "eligibility", "submit", "apply", "yes"}:
+            pending = next(((field, prompt) for field, prompt in _questions_for(scheme_id, lang) if field not in details), None)
+            if pending:
+                return {
+                    "text": pending[1],
+                    "session_updates": {"stage": "eligibility_check", "applicant_details": details},
+                }
+            return _check_eligibility(p4_tools, scheme_id, details, context, lang)
         return {
             "text": render_message("DOCS_VERIFIED_NOT_SUBMITTED", lang),
+            "buttons": [
+                render_button("CHECK_ELIGIBILITY", "CHECK_ELIGIBILITY", lang),
+                {"id": "NEW_APPLICATION", "title": "Start over"},
+            ],
             "session_updates": {"stage": "documents_verified"},
         }
 
     return {
         "text": render_message("CHOOSE_SCHEME", lang),
         "buttons": render_buttons(lang),
-        "session_updates": {"stage": "selecting_scheme"},
+        "session_updates": {
+            "stage": "selecting_scheme",
+            "scheme_id": None,
+            "pending_doc_type": None,
+            "pending_validation_result": None,
+        },
     }
+
+
+def _apply_nlu_assistance(payload: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any] | None]:
+    """Use Gemini NLU (when GEMINI_API_KEY is configured) to enrich free-form/Malayalam messages."""
+    if not llm_layer.llm_enabled():
+        return payload, None
+
+    message = dict(payload["message"])
+    session = dict(payload["session"])
+    text = str(message.get("text") or "").strip()
+    if not text or message.get("button_id") or (message.get("media") or {}).get("local_path"):
+        return payload, None
+
+    stage = session.get("stage", "idle")
+    scheme_id = session.get("scheme_id")
+    details = dict(session.get("applicant_details") or {})
+    lang = session.get("language") or "en"
+
+    pending_field = None
+    if stage == "eligibility_check" and scheme_id in SCHEME_NAMES:
+        pending = next(((f, q) for f, q in _questions_for(scheme_id, lang) if f not in details), None)
+        pending_field = pending[0] if pending else None
+
+    nlu = llm_layer.understand_turn(
+        text=text,
+        stage=stage,
+        scheme_id=scheme_id,
+        pending_field=pending_field,
+        pending_doc_type=session.get("pending_doc_type"),
+        applicant_details=details,
+        lang=lang,
+    )
+    if not nlu:
+        return payload, None
+
+    # Update language if citizen wrote in Malayalam or explicitly switched
+    detected_lang = nlu.get("language")
+    if detected_lang in ("en", "ml"):
+        session["language"] = detected_lang
+
+    intent = nlu.get("intent")
+    nlu_scheme = nlu.get("scheme_id")
+    extracted = nlu.get("extracted_details") or {}
+
+    # Pre-populate any extra applicant fields extracted from natural language
+    if isinstance(extracted, dict):
+        # Accept valid gender even if P2 doesn't ask for it directly
+        if extracted.get("gender") in ("Female", "Male") and "gender" not in details:
+            details["gender"] = extracted["gender"]
+        for field_name in ("name", "dob", "state", "annual_income", "marks_percentage"):
+            raw_val = extracted.get(field_name)
+            if raw_val is not None and field_name not in details:
+                parsed_val, err = _parse_answer(field_name, str(raw_val), session.get("language") or "en")
+                if not err and parsed_val is not None:
+                    # Do not skip the very last pending field via NLU if we are directly answering it below
+                    if stage == "eligibility_check" and field_name == pending_field:
+                        message["text"] = str(raw_val)
+                    else:
+                        details[field_name] = parsed_val
+        session["applicant_details"] = details
+
+    if intent == "restart":
+        message["button_id"] = "NEW_APPLICATION"
+    elif intent == "select_scheme" and nlu_scheme in SCHEME_NAMES and not _scheme_from_message(message):
+        message["button_id"] = nlu_scheme
+    elif intent == "check_eligibility" and stage == "eligibility_ready":
+        message["button_id"] = "CHECK_ELIGIBILITY"
+    elif intent == "check_documents" and stage in ("eligibility_ready", "eligibility_review"):
+        message["button_id"] = "CONTINUE_DOCS"
+    elif intent == "submit" and stage == "eligible_documents_verified":
+        message["button_id"] = "SUBMIT_APPLICATION"
+    elif intent == "check_status" and stage == "submitted":
+        message["button_id"] = "CHECK_STATUS"
+    elif intent == "confirm_yes" and stage in ("awaiting_confirmation", "eligible_awaiting_confirmation"):
+        message["button_id"] = "CONFIRM_YES"
+    elif intent == "confirm_no" and stage in ("awaiting_confirmation", "eligible_awaiting_confirmation"):
+        message["button_id"] = "CONFIRM_NO"
+    elif nlu.get("corrected_value") and stage in ("awaiting_confirmation", "eligible_awaiting_confirmation"):
+        message["text"] = str(nlu["corrected_value"])
+
+    enriched = {**payload, "message": message, "session": session}
+    return enriched, nlu
 
 
 def handle_payload(payload: dict[str, Any], p4_tools: P4Tools | None = None) -> dict[str, Any]:
@@ -1079,6 +1257,7 @@ def handle_payload(payload: dict[str, Any], p4_tools: P4Tools | None = None) -> 
     message = payload["message"]
     session = payload["session"]
     selection = _language_selection(message)
+    nlu: dict[str, Any] | None = None
     if selection:
         action, selected_lang, metadata = selection
         stage = session.get("stage", "idle")
@@ -1096,12 +1275,36 @@ def handle_payload(payload: dict[str, Any], p4_tools: P4Tools | None = None) -> 
             }
         response = _render_language_changed(payload, selected_lang, metadata)
     else:
-        response = _handle_payload(payload, p4_tools)
+        enriched_payload, nlu = _apply_nlu_assistance(payload)
+        if nlu and nlu.get("intent") == "ask_question" and nlu.get("answer_to_user_question"):
+            # Let deterministic handler produce the current prompt/buttons, then prepend the helpful answer
+            cur_stage = enriched_payload["session"].get("stage", "idle")
+            cur_scheme = enriched_payload["session"].get("scheme_id")
+            cur_lang = enriched_payload["session"].get("language") or "en"
+            response = {
+                "text": str(nlu["answer_to_user_question"]),
+                "buttons": _buttons_for_stage(cur_stage, cur_lang) if cur_scheme else render_buttons(cur_lang),
+                "session_updates": {
+                    "stage": cur_stage,
+                    "language": cur_lang,
+                    "applicant_details": enriched_payload["session"].get("applicant_details") or {},
+                },
+            }
+        else:
+            response = _handle_payload(enriched_payload, p4_tools)
+            if nlu and enriched_payload["session"].get("language") in ("en", "ml"):
+                response.setdefault("session_updates", {})["language"] = enriched_payload["session"]["language"]
+            if nlu and enriched_payload["session"].get("applicant_details") and "applicant_details" not in response.get("session_updates", {}):
+                response.setdefault("session_updates", {})["applicant_details"] = enriched_payload["session"]["applicant_details"]
 
     stage = response.get("session_updates", {}).get("stage", session.get("stage", "idle"))
-    if stage in ("idle", "selecting_scheme") and not session.get("scheme_id"):
-        lang = response.get("session_updates", {}).get("language", session.get("language") or "en")
-        response["text"] += "\n" + render_message("LANGUAGE_SWITCH_PROMPT", lang)
+    effective_scheme = response.get("session_updates", {}).get("scheme_id", session.get("scheme_id"))
+    final_lang = response.get("session_updates", {}).get("language", session.get("language") or "en")
+    if stage in ("idle", "selecting_scheme") and not effective_scheme:
+        response["text"] += "\n" + render_message("LANGUAGE_SWITCH_PROMPT", final_lang)
+
+    if final_lang == "ml" and llm_layer.llm_enabled():
+        response["text"] = llm_layer.translate_to_malayalam(response["text"])
     return response
 
 
