@@ -513,6 +513,51 @@ def _get_application_status(p4_tools: P4Tools, application_id: str, lang: str) -
     }
 
 
+def _handle_status_lookup(
+    p4_tools: P4Tools,
+    payload: dict[str, Any],
+    session: dict[str, Any],
+    text: str,
+    lang: str,
+) -> dict[str, Any]:
+    """Look up status by explicit APP ID, session application_id, or citizen phone number."""
+    stage = session.get("stage", "idle")
+    scheme_id = session.get("scheme_id")
+    m = re.search(r"\bAPP-[A-Z0-9-]+\b", text.upper())
+    app_id = m.group(0) if m else session.get("application_id")
+    if app_id:
+        res = _get_application_status(p4_tools, app_id, lang)
+        if stage != "submitted":
+            res["buttons"] = _buttons_for_stage(stage, lang) or render_buttons(lang)
+            res["session_updates"] = {"stage": stage, "application_id": app_id}
+        return res
+
+    phone_lookup = getattr(p4_tools, "get_applications_for_phone", None)
+    if callable(phone_lookup):
+        try:
+            apps = phone_lookup(payload["phone"])
+        except Exception:
+            apps = []
+        if apps:
+            lines = []
+            for a in apps[:5]:
+                sname = a.get("scheme_name") or SCHEME_NAMES.get(a.get("scheme_id", ""), a.get("scheme_id", ""))
+                st = a.get("status", "submitted")
+                reason = f" — {a['status_reason']}" if a.get("status_reason") else ""
+                lines.append(f"• `{a['application_id']}` ({sname}): *{st}*{reason}")
+            return {
+                "text": "Your submitted applications:\n" + "\n".join(lines),
+                "buttons": _buttons_for_stage(stage, lang) if scheme_id else render_buttons(lang),
+                "session_updates": {"stage": stage, "application_id": apps[0]["application_id"]},
+            }
+
+    return {
+        "text": "No submitted applications were found for your phone number yet. Please choose a scheme below to apply:",
+        "buttons": _buttons_for_stage(stage, lang) if scheme_id else render_buttons(lang),
+        "session_updates": {"stage": stage},
+    }
+
+
 def _doc_context_for_p3(context: dict[str, Any], details: dict[str, Any]) -> dict[str, Any]:
     """Attach declared applicant identity so P3 catches mismatched documents on the very first upload."""
     p3_ctx: dict[str, Any] = {"verified": dict((context or {}).get("verified") or {})}
@@ -849,6 +894,13 @@ def _handle_payload(payload: dict[str, Any], p4_tools: P4Tools | None = None) ->
 
     if stage in ("ineligible", "submitted") and norm in {"hi", "hello", "hey"}:
         return _fresh_start_response(lang)
+
+    if stage != "submitted" and (
+        button_id == "CHECK_STATUS"
+        or norm in {"check status", "status", "application status", "track status", "track application"}
+        or re.search(r"\bAPP-[A-Z0-9-]+\b", text.upper())
+    ):
+        return _handle_status_lookup(p4_tools, payload, session, text, lang)
 
     if stage == "confirming_scheme_change":
         switch_choice = _last_scheme_switch_choice(session, "SWITCH")
@@ -1239,7 +1291,7 @@ def _apply_nlu_assistance(payload: dict[str, Any]) -> tuple[dict[str, Any], dict
         message["button_id"] = "CONTINUE_DOCS"
     elif intent == "submit" and stage == "eligible_documents_verified":
         message["button_id"] = "SUBMIT_APPLICATION"
-    elif intent == "check_status" and stage == "submitted":
+    elif intent == "check_status":
         message["button_id"] = "CHECK_STATUS"
     elif intent == "confirm_yes" and stage in ("awaiting_confirmation", "eligible_awaiting_confirmation"):
         message["button_id"] = "CONFIRM_YES"
