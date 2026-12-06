@@ -11,7 +11,8 @@ Owns the WhatsApp transport layer, persistent per-citizen session state (keyed b
 - `providers.py`: `WAHAProvider`, `EvolutionAPIProvider`, `MockWhatsAppProvider`, `TwilioWhatsAppProvider`, and `MetaCloudProvider` (webhook verification, parsing, media download with retries, outbound send with retries).
 - `agent_bridge.py`: Pluggable P2 connector (`P2_AGENT_URL`, `P2_AGENT_MODULE`, or `LocalP3DemoAgent` wired directly to `p3_documents/api.py`).
 - `router.py`: `BotRouter`, `ProactiveNotifier` (P4 status updates), and `ReminderService` (mid-flow silence detection & resume).
-- `app.py`: Flask HTTP server exposing `/webhook/waha`, `/webhook/evolution`, `/webhook/twilio`, `/webhook/meta`, `/webhook/mock`, `/events/status-update`, `/admin/run-reminders`, `/admin/sessions/<phone>`, and `/health`.
+- `app.py`: Flask HTTP server exposing `/chat`, `/webhook/waha`, `/webhook/evolution`, `/webhook/twilio`, `/webhook/meta`, `/webhook/mock`, `/events/status-update`, `/admin/run-reminders`, `/admin/sessions/<phone>`, `/admin/outbox`, `/admin/reset/<phone>`, `/admin/samples`, and `/health`.
+- `chat_ui.py`: Browser-based WhatsApp simulator served at `GET /chat` with quick-reply buttons, mock doc chips, file uploads, and live proactive status updates.
 - `cli_demo.py`: Interactive terminal WhatsApp simulator and Day-1 media smoke check.
 
 ## Quickstart
