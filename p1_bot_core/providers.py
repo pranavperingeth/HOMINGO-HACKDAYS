@@ -6,6 +6,7 @@ import hmac
 import logging
 import mimetypes
 from pathlib import Path
+import threading
 from typing import Any
 import uuid
 
@@ -840,6 +841,8 @@ class WAHAProvider(WhatsAppProvider):
 
     def __init__(self, settings: Settings):
         self.settings = settings
+        self._chat_ids_lock = threading.Lock()
+        self._chat_ids: dict[str, str] = {}
 
     def verify_webhook(
         self, *, method: str, headers: dict[str, str], args: dict[str, str], raw_body: bytes, url: str
@@ -876,12 +879,23 @@ class WAHAProvider(WhatsAppProvider):
         ):
             return []
 
-        alt_jid = (((msg.get("_data") or {}).get("key") or {}).get("remoteJidAlt")) if raw_from.endswith("@lid") else None
+        raw_data = msg.get("_data") or {}
+        alt_jid = None
+        if raw_from.endswith("@lid"):
+            alt_jid = (
+                ((raw_data.get("key") or {}).get("remoteJidAlt"))
+                or ((raw_data.get("Info") or {}).get("SenderAlt"))
+            )
         jid = str(alt_jid or raw_from)
         phone_digits = jid.split("@", 1)[0].split(":", 1)[0]
         phone = normalize_phone(phone_digits)
         if not phone:
             return []
+        with self._chat_ids_lock:
+            self._chat_ids.pop(phone, None)
+            self._chat_ids[phone] = raw_from
+            if len(self._chat_ids) > 1000:
+                self._chat_ids.pop(next(iter(self._chat_ids)))
 
         msg_id = str(msg.get("id") or uuid.uuid4().hex)
         text = str(msg.get("body") or "").strip()
@@ -929,7 +943,33 @@ class WAHAProvider(WhatsAppProvider):
         return headers
 
     def _chat_id(self, phone: str) -> str:
-        return f"{normalize_phone(phone).lstrip('+')}@c.us"
+        normalized_phone = normalize_phone(phone)
+        with self._chat_ids_lock:
+            chat_id = self._chat_ids.get(normalized_phone)
+        if chat_id and chat_id.endswith("@s.whatsapp.net"):
+            session = self.settings.waha_session or "default"
+            url = f"{self._base_url()}/api/{session}/lids/pn/{normalized_phone.lstrip('+')}"
+            resp = requests.get(url, headers=self._headers(), timeout=self.settings.http_timeout_seconds)
+            raise_for_http_status(resp, "WAHA LID lookup")
+            lid = resp.json().get("lid")
+            if not isinstance(lid, str) or not lid.endswith("@lid"):
+                raise PermanentError("WAHA did not return a valid LID for the recipient")
+            with self._chat_ids_lock:
+                if self._chat_ids.get(normalized_phone) == chat_id:
+                    self._chat_ids[normalized_phone] = lid
+            return lid
+        return chat_id or f"{normalized_phone.lstrip('+')}@c.us"
+
+    def _ensure_allowed_recipient(self, to: str) -> str:
+        recipient = normalize_phone(to)
+        allowed = {
+            number
+            for value in self.settings.whatsapp_allowed_numbers.split(",")
+            if (number := normalize_phone(value))
+        }
+        if not recipient or recipient not in allowed:
+            raise PermanentError("WAHA recipient is not in WHATSAPP_ALLOWED_NUMBERS")
+        return recipient
 
     def _post_waha(self, path: str, payload: dict[str, Any], op_name: str) -> dict[str, Any]:
         url = f"{self._base_url()}/{path.lstrip('/')}"
@@ -949,6 +989,7 @@ class WAHAProvider(WhatsAppProvider):
         )
 
     def send_text(self, to: str, text: str, buttons: list[QuickReplyButton] | None = None) -> str:
+        to = self._ensure_allowed_recipient(to)
         body = format_buttons_as_text(text, buttons or []) if buttons else text
         res = self._post_waha(
             "api/sendText",
@@ -962,6 +1003,7 @@ class WAHAProvider(WhatsAppProvider):
         return str((res.get("id") or (res.get("_data") or {}).get("id") or ""))
 
     def send_image(self, to: str, image_path_or_url: str, caption: str | None = None) -> str:
+        to = self._ensure_allowed_recipient(to)
         if image_path_or_url.startswith(("http://", "https://")):
             filename = Path(image_path_or_url.split("?", 1)[0]).name or "image.jpg"
             mime = mimetypes.guess_type(filename)[0] or "image/jpeg"

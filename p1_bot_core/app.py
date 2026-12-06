@@ -75,7 +75,7 @@ def create_app(
         media_store=media_store,
         agent_bridge=bridge,
     )
-    notifier = ProactiveNotifier(provider=active_provider, store=store)
+    notifier = ProactiveNotifier(settings=cfg, provider=active_provider, store=store)
     reminders = ReminderService(settings=cfg, provider=active_provider, store=store)
 
     # Allow provider-specific webhook routes to parse payloads even when primary provider differs

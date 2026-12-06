@@ -36,17 +36,39 @@ python3 -m p1_bot_core.app
 
 ## Connecting WhatsApp
 
-### Option A (Recommended): WAHA (WhatsApp HTTP API)
-```bash
-docker compose -f p1_bot_core/docker-compose.waha.yml up -d
-# Check `docker logs homingo_waha` for the generated dashboard password, then open
-# http://localhost:3005/dashboard (username: admin) to scan the WhatsApp QR code
+### Option A (Recommended for local testing): WAHA
 
-export WHATSAPP_PROVIDER=waha
-export WAHA_API_URL=http://localhost:3005
-export WAHA_API_KEY=homingo-waha-key
-export WAHA_SESSION=default
-python3 -m p1_bot_core.app
+WAHA is the simplest self-hosted option here: one container, unlike Evolution's API + database + cache. This setup uses its GOWS engine because the WEBJS engine failed on some WhatsApp LID chats during testing. WAHA is an unofficial WhatsApp integration, not Meta's official WhatsApp Business API. Switching engines requires scanning a fresh QR; the previous WEBJS session data is preserved.
+
+From the repository root, start WAHA:
+```powershell
+docker compose -f p1_bot_core/docker-compose.waha.yml up -d
+```
+
+Open http://localhost:3005/dashboard and sign in with `homingo` / `homingo-waha-pass`, then scan the QR code with the WhatsApp account you want to connect.
+
+Run the department service in one PowerShell terminal:
+```powershell
+$env:P1_WEBHOOK_URL = "http://localhost:5001"
+python -m p4_department.app
+```
+
+Run the bot in a second PowerShell terminal:
+```powershell
+$env:WHATSAPP_PROVIDER = "waha"
+$env:WAHA_API_URL = "http://localhost:3005"
+$env:WAHA_API_KEY = "homingo-waha-key"
+$env:WAHA_SESSION = "default"
+$env:P2_AGENT_MODULE = "p4_department.p2_adapter:handle_message"
+$env:P4_SERVICE_URL = "http://localhost:5004"
+python -m p1_bot_core.app
+```
+
+Only numbers in `WHATSAPP_ALLOWED_NUMBERS` are processed or sent proactive updates/reminders. Set it to authorized client E.164 number(s), comma-separated, in the ignored root `.env` file (for example: `WHATSAPP_ALLOWED_NUMBERS=+<country-code><number>`). An empty value blocks all live WhatsApp contacts. The local chat simulator remains available for testing.
+
+The chat simulator remains available at http://localhost:5001/chat. To stop WAHA:
+```powershell
+docker compose -f p1_bot_core/docker-compose.waha.yml down
 ```
 
 ### Option B: Evolution API v2
@@ -65,7 +87,7 @@ python3 -m p1_bot_core.app
 # Enable event: MESSAGES_UPSERT (works with both WEBHOOK_BY_EVENTS=true/false and WEBHOOK_BASE64=true/false)
 ```
 
-### Option B: Twilio WhatsApp Sandbox
+### Option C: Twilio WhatsApp Sandbox
 ```bash
 export WHATSAPP_PROVIDER=twilio
 export TWILIO_ACCOUNT_SID=AC...
@@ -77,7 +99,7 @@ python3 -m p1_bot_core.app
 # Point Twilio Sandbox webhook URL to: https://<your-tunnel>/webhook/twilio
 ```
 
-### Option C: Meta WhatsApp Cloud API
+### Option D: Meta WhatsApp Cloud API
 ```bash
 export WHATSAPP_PROVIDER=meta
 export META_ACCESS_TOKEN=EAAG...

@@ -13,7 +13,7 @@ from p1_bot_core.config import Settings
 from p1_bot_core.media import MediaStore
 from p1_bot_core.models import IncomingMessage, MediaAttachment
 from p1_bot_core.providers import MockWhatsAppProvider, create_provider
-from p1_bot_core.router import BotRouter, ProactiveNotifier
+from p1_bot_core.router import BotRouter, ProactiveNotifier, is_allowed_client
 from p1_bot_core.session_store import SessionStore
 
 
@@ -62,6 +62,9 @@ def run_day1_check(to_phone: str | None, image_url: str | None) -> int:
         for out in provider.outbox:
             print(f"Mock outbox [{out['type']}]: {out.get('text')}")
     elif to_phone:
+        if not is_allowed_client(settings, to_phone):
+            print("Outbound check skipped: recipient is not in WHATSAPP_ALLOWED_NUMBERS")
+            return 1
         target = image_url or str(sample_img)
         sent_id = provider.send_image(to_phone, target, caption="Day-1 sandbox image check")
         print(f"Outbound sandbox image sent -> provider_message_id={sent_id}")
@@ -80,7 +83,7 @@ def run_interactive_chat(phone: str) -> int:
         media_store=media_store,
         agent_bridge=AgentBridge(settings),
     )
-    notifier = ProactiveNotifier(provider=provider, store=store)
+    notifier = ProactiveNotifier(settings=settings, provider=provider, store=store)
 
     print("Interactive P1 WhatsApp Simulator (type '/image <path>', '/status <new_status>', or 'quit')")
     while True:

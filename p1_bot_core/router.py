@@ -41,6 +41,29 @@ SESSION_MUTABLE_FIELDS = {
 }
 
 
+def _client_allowlist(settings: Settings) -> set[str]:
+    return {
+        number
+        for value in settings.whatsapp_allowed_numbers.split(",")
+        if (number := normalize_phone(value))
+    }
+
+
+def _is_allowed_client(
+    settings: Settings,
+    allowlist: set[str],
+    phone: str,
+    message_provider: str | None = None,
+) -> bool:
+    if message_provider is None:
+        return settings.provider == "mock" or normalize_phone(phone) in allowlist
+    return message_provider == "mock" or normalize_phone(phone) in allowlist
+
+
+def is_allowed_client(settings: Settings, phone: str) -> bool:
+    return _is_allowed_client(settings, _client_allowlist(settings), phone)
+
+
 class BotRouter:
     """Routes normalized WhatsApp messages through dedup, media download, session state, and P2."""
 
@@ -58,6 +81,7 @@ class BotRouter:
         self.store = store
         self.media_store = media_store
         self.agent_bridge = agent_bridge
+        self.allowed_client_numbers = _client_allowlist(settings)
 
     def _apply_session_updates(self, session: CitizenSession, updates: dict[str, Any]) -> None:
         for key, value in updates.items():
@@ -77,6 +101,10 @@ class BotRouter:
         return sent_ids
 
     def process_message(self, msg: IncomingMessage) -> dict[str, Any]:
+        if not _is_allowed_client(self.settings, self.allowed_client_numbers, msg.phone, msg.provider):
+            log.info("Ignoring message from non-allowlisted contact %s", mask_phone(msg.phone))
+            return {"status": "ignored", "reason": "number_not_allowlisted", "message_id": msg.message_id}
+
         if not self.store.claim_event(msg.provider, msg.message_id):
             log.info("Duplicate message ignored: provider=%s id=%s", msg.provider, msg.message_id)
             return {"status": "duplicate", "message_id": msg.message_id, "phone": msg.phone}
@@ -168,9 +196,11 @@ class BotRouter:
 class ProactiveNotifier:
     """Sends proactive WhatsApp updates when P4's department service transitions an application status."""
 
-    def __init__(self, *, provider: WhatsAppProvider, store: SessionStore):
+    def __init__(self, *, settings: Settings, provider: WhatsAppProvider, store: SessionStore):
+        self.settings = settings
         self.provider = provider
         self.store = store
+        self.allowed_client_numbers = _client_allowlist(settings)
 
     def format_status_message(self, payload: dict[str, Any], lang: str = "en") -> str:
         new_status = str(payload.get("new_status") or "").lower()
@@ -200,10 +230,6 @@ class ProactiveNotifier:
         if not new_status:
             return {"status": "error", "error": "new_status is required"}, 400
 
-        if event_id and not self.store.claim_event("p4_status", event_id):
-            log.info("Duplicate P4 status event ignored: event_id=%s", event_id)
-            return {"status": "duplicate", "event_id": event_id, "application_id": app_id}, 200
-
         raw_phone = payload.get("phone")
         phone = normalize_phone(str(raw_phone)) if raw_phone else self.store.find_phone_by_application(app_id)
         if not phone:
@@ -211,6 +237,14 @@ class ProactiveNotifier:
                 "status": "error",
                 "error": f"No phone number provided or mapped for application_id={app_id!r}",
             }, 404
+
+        if not _is_allowed_client(self.settings, self.allowed_client_numbers, phone):
+            log.info("Ignoring proactive notification for non-allowlisted contact %s", mask_phone(phone))
+            return {"status": "ignored", "reason": "number_not_allowlisted"}, 200
+
+        if event_id and not self.store.claim_event("p4_status", event_id):
+            log.info("Duplicate P4 status event ignored: event_id=%s", event_id)
+            return {"status": "duplicate", "event_id": event_id, "application_id": app_id}, 200
 
         with self.store.phone_lock(phone):
             session = self.store.get_or_create(phone)
@@ -261,6 +295,7 @@ class ReminderService:
         self.settings = settings
         self.provider = provider
         self.store = store
+        self.allowed_client_numbers = _client_allowlist(settings)
 
     def _step_hint(self, session: CitizenSession) -> str:
         if session.stage == "awaiting_confirmation":
@@ -276,6 +311,9 @@ class ReminderService:
         results: list[dict[str, Any]] = []
 
         for sess in idle_sessions:
+            if not _is_allowed_client(self.settings, self.allowed_client_numbers, sess.phone):
+                continue
+
             with self.store.phone_lock(sess.phone):
                 # Re-read under lock to avoid race with concurrent inbound message
                 current = self.store.get(sess.phone)

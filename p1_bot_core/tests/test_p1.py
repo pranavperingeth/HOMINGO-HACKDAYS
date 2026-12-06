@@ -209,6 +209,7 @@ class TestEvolutionAPIProvider(unittest.TestCase):
             evolution_api_key="evo-key-123",
             evolution_instance="citizen-bot",
             evolution_webhook_secret="evo-wh-sec",
+            whatsapp_allowed_numbers="+919876543210",
             retry_max_attempts=2,
             retry_base_delay_seconds=0.01,
         )
@@ -360,12 +361,84 @@ class TestWAHAProvider(unittest.TestCase):
             waha_api_key="waha-key-1",
             waha_session="default",
             waha_webhook_secret="waha-wh-sec",
+            whatsapp_allowed_numbers="+919876543210",
             retry_max_attempts=2,
             retry_base_delay_seconds=0.01,
         )
 
     def tearDown(self):
         shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_send_text_resolves_gows_phone_jid_to_lid(self):
+        p = WAHAProvider(self.cfg)
+        msg = p.parse_webhook(
+            form_data={},
+            json_data={
+                "event": "message",
+                "session": "default",
+                "payload": {
+                    "id": "gows-in-1",
+                    "from": "919876543210@s.whatsapp.net",
+                    "fromMe": False,
+                    "body": "hi",
+                },
+            },
+        )[0]
+        lid_resp = MagicMock(status_code=200, text="", content=b'{"lid":"123456789012345@lid"}')
+        lid_resp.json.return_value = {"lid": "123456789012345@lid"}
+        send_resp = MagicMock(status_code=201, content=b'{"id":"gows-out-1"}')
+        send_resp.json.return_value = {"id": "gows-out-1"}
+        with patch("p1_bot_core.providers.requests.get", return_value=lid_resp) as m_get, patch(
+            "p1_bot_core.providers.requests.post", return_value=send_resp
+        ) as m_post:
+            p.send_text(msg.phone, "reply")
+        self.assertIn("/api/default/lids/pn/919876543210", m_get.call_args[0][0])
+        self.assertEqual(m_post.call_args[1]["json"]["chatId"], "123456789012345@lid")
+
+    def test_waha_blocks_unallowlisted_outbound_recipients(self):
+        cfg = Settings(
+            provider="waha",
+            waha_api_url="http://localhost:3005",
+            whatsapp_allowed_numbers="+911111111111",
+        )
+        p = WAHAProvider(cfg)
+        with patch("p1_bot_core.providers.requests.post") as m_post:
+            with self.assertRaisesRegex(PermanentError, "not in WHATSAPP_ALLOWED_NUMBERS"):
+                p.send_text("+919876543210", "blocked")
+            with self.assertRaisesRegex(PermanentError, "not in WHATSAPP_ALLOWED_NUMBERS"):
+                p.send_image("+919876543210", "https://example.test/image.png")
+        m_post.assert_not_called()
+
+    def test_gows_lid_message_uses_sender_alt_phone_and_keeps_lid_for_reply(self):
+        p = WAHAProvider(self.cfg)
+        msg = p.parse_webhook(
+            form_data={},
+            json_data={
+                "event": "message",
+                "session": "default",
+                "payload": {
+                    "id": "gows-lid-in-1",
+                    "from": "123456789012345@lid",
+                    "fromMe": False,
+                    "body": "hi",
+                    "_data": {
+                        "Info": {
+                            "Chat": "123456789012345@lid",
+                            "SenderAlt": "919876543210@s.whatsapp.net",
+                        }
+                    },
+                },
+            },
+        )[0]
+        self.assertEqual(msg.phone, "+919876543210")
+        send_resp = MagicMock(status_code=201, content=b'{"id":"gows-lid-out-1"}')
+        send_resp.json.return_value = {"id": "gows-lid-out-1"}
+        with patch("p1_bot_core.providers.requests.get") as m_get, patch(
+            "p1_bot_core.providers.requests.post", return_value=send_resp
+        ) as m_post:
+            p.send_text(msg.phone, "reply")
+        m_get.assert_not_called()
+        self.assertEqual(m_post.call_args[1]["json"]["chatId"], "123456789012345@lid")
 
     def test_verify_parse_filters_media_download_and_flask_route(self):
         p = WAHAProvider(self.cfg)
@@ -441,13 +514,100 @@ class TestWAHAProvider(unittest.TestCase):
                     json={
                         "event": "message",
                         "session": "default",
-                        "payload": {"id": "waha-in-1", "from": "919876543210@c.us", "fromMe": False, "body": "hi", "hasMedia": False},
+                        "payload": {
+                            "id": "waha-in-1",
+                            "from": "123456789012345@lid",
+                            "fromMe": False,
+                            "body": "hi",
+                            "hasMedia": False,
+                            "_data": {"key": {"remoteJidAlt": "919876543210@c.us"}},
+                        },
                     },
                 )
                 self.assertEqual(r.status_code, 200)
                 self.assertEqual(r.get_json()["results"][0]["stage"], "selecting_scheme")
                 self.assertIn("/api/sendText", m_post.call_args[0][0])
                 self.assertEqual(m_post.call_args[1]["headers"]["X-Api-Key"], "waha-key-1")
+                self.assertEqual(m_post.call_args[1]["json"]["chatId"], "123456789012345@lid")
+        finally:
+            app.extensions["p1"]["store"].close()
+
+    def test_waha_webhook_ignores_non_allowlisted_number(self):
+        cfg = Settings(
+            provider="waha",
+            db_path=str(Path(self.tmp) / "allowlist.db"),
+            media_dir=str(Path(self.tmp) / "allowlist-media"),
+            waha_api_url="http://localhost:3005",
+            waha_webhook_secret="waha-wh-sec",
+            whatsapp_allowed_numbers="+911111111111",
+        )
+        app = create_app(settings=cfg)
+        try:
+            with patch("p1_bot_core.providers.requests.post") as m_post:
+                response = app.test_client().post(
+                    "/webhook/waha",
+                    headers={"X-Webhook-Secret": "waha-wh-sec"},
+                    json={
+                        "event": "message",
+                        "payload": {
+                            "id": "blocked-client-1",
+                            "from": "919876543210@c.us",
+                            "fromMe": False,
+                            "body": "hi",
+                        },
+                    },
+                )
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.get_json()["results"][0]["status"], "ignored")
+            self.assertIsNone(app.extensions["p1"]["store"].get("+919876543210"))
+            m_post.assert_not_called()
+
+            notification, status = app.extensions["p1"]["notifier"].handle_status_event(
+                {"phone": "+919876543210", "new_status": "under_review"}
+            )
+            self.assertEqual(status, 200)
+            self.assertEqual(notification["status"], "ignored")
+            m_post.assert_not_called()
+
+            store = app.extensions["p1"]["store"]
+            blocked_session = store.get_or_create("+919876543210")
+            blocked_session.stage = "collecting_documents"
+            blocked_session.last_user_msg_at = "2020-01-01T00:00:00+00:00"
+            store.save(blocked_session)
+            self.assertEqual(
+                app.extensions["p1"]["reminders"].run_once(now=datetime.now(timezone.utc)),
+                [],
+            )
+            m_post.assert_not_called()
+        finally:
+            app.extensions["p1"]["store"].close()
+
+    def test_waha_webhook_allowlist_applies_when_mock_is_primary(self):
+        cfg = Settings(
+            provider="mock",
+            db_path=str(Path(self.tmp) / "mock-primary.db"),
+            media_dir=str(Path(self.tmp) / "mock-primary-media"),
+            waha_webhook_secret="waha-wh-sec",
+            whatsapp_allowed_numbers="+911111111111",
+        )
+        app = create_app(settings=cfg)
+        try:
+            response = app.test_client().post(
+                "/webhook/waha",
+                headers={"X-Webhook-Secret": "waha-wh-sec"},
+                json={
+                    "event": "message",
+                    "payload": {
+                        "id": "blocked-with-mock-primary",
+                        "from": "919876543210@c.us",
+                        "fromMe": False,
+                        "body": "hi",
+                    },
+                },
+            )
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.get_json()["results"][0]["status"], "ignored")
+            self.assertIsNone(app.extensions["p1"]["store"].get("+919876543210"))
         finally:
             app.extensions["p1"]["store"].close()
 
@@ -460,6 +620,7 @@ class TestEndToEndBotRouterAndPhase2(unittest.TestCase):
             db_path=str(Path(self.tmp) / "bot.db"),
             media_dir=str(Path(self.tmp) / "media"),
             internal_webhook_secret="p4-secret",
+            whatsapp_allowed_numbers="+919111122222,+919111133333",
             idle_reminder_seconds=60,
             max_reminders=2,
             retry_max_attempts=2,

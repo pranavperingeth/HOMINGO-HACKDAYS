@@ -91,7 +91,7 @@ python3 -m p1_bot_core.app
   python3 -m p4_department.cli move APP-2026-XXXXXX under_review
   ```
 
-> Want real WhatsApp transport instead of `/chat`? See [p1_bot_core/README.md](p1_bot_core/README.md) for **Twilio Sandbox**, **Meta Cloud API**, **WAHA** (`docker-compose.waha.yml`), and **Evolution API v2** (`docker-compose.evolution.yml`).
+> **Real WhatsApp:** This quickstart uses the mock provider. For QR pairing and WAHA/GOWS setup, see [p1_bot_core/README.md](p1_bot_core/README.md). WAHA is an unofficial WhatsApp integration. Set `WHATSAPP_ALLOWED_NUMBERS` in the ignored root `.env` to the authorized E.164 client numbers (comma-separated); unlisted senders are ignored, and an empty allowlist blocks all live contacts. Do not commit `.env`.
 
 ---
 

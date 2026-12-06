@@ -53,6 +53,7 @@ class Settings:
     waha_ignore_groups: bool = field(
         default_factory=lambda: os.getenv("WAHA_IGNORE_GROUPS", "true").lower() == "true"
     )
+    whatsapp_allowed_numbers: str = field(default_factory=lambda: os.getenv("WHATSAPP_ALLOWED_NUMBERS", ""))
 
     # P2 Conversation AI bridge
     p2_agent_url: str = field(default_factory=lambda: os.getenv("P2_AGENT_URL", ""))
